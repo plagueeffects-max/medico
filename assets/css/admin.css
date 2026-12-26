@@ -170,13 +170,6 @@ a.stat:hover { border-color: #cbd5e1; transform: translateY(-2px); box-shadow: v
 /* Floating Chart Tooltip */
 
 /* ---------- Two Columns (Review & Inquiries) ---------- */
-.queue-card { display: flex; flex-direction: column; }
-.queue-list { list-style: none; margin: 0; padding: 0; }
-.queue-item { display: flex; gap: 12px; align-items: center; padding: 12px 18px; border-bottom: 1px dashed var(--line); transition: background .12s ease; }
-.queue-item:last-child { border-bottom: 0; }
-.queue-item:hover { background: var(--hover); }
-.queue-title { text-decoration: none; color: var(--ink); font-weight: 600; font-size: 13.5px; line-height: 1.35; }
-.queue-title:hover { text-decoration: underline; }
 
 /* Empty states */
 
@@ -690,12 +683,8 @@ mark.marker { background: #fef08a; color: #713f12; padding: 1px 6px; border-radi
 .chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; font-weight: 560; border: 1px solid var(--line); color: var(--ink-2); background: var(--canvas); white-space: nowrap; }
 .chip-solid { background: var(--ink); border-color: var(--ink); color: #fff; }
 .chip-review { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber-ink); }
-.badge-dot { display: none; }
 
 /* Overview */
-.queue-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.queue-sub { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
-.queue-card .empty { padding: 32px 20px; }
 
 /* Enquiries */
 .enquiry-list { display: grid; gap: 12px; }

@@ -556,7 +556,6 @@
 .co-consent .field-error:empty { display: none; }
 .co-status { margin-top: 12px; text-align: left; color: var(--text); }
 .field input[aria-invalid="true"], .field select[aria-invalid="true"] { border-color: var(--accent); }
-.rent-product { margin-bottom: 14px; font-size: 15px; font-weight: 600; color: var(--ink); }
 .rent-photo { display: block; width: 100%; height: 160px; margin-bottom: 14px; object-fit: contain; }
 
 /* Rental list */

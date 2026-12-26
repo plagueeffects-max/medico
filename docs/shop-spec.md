@@ -9,7 +9,7 @@ Status: agreed direction, December 2026. Every shop ticket follows this file. If
 - Our database is the only record of products, prices, stock, orders and rentals. Razorpay's dashboard is used only for payments, refunds, settlements and disputes.
 - Guests can fill a cart without logging in. Contact and address details are required at checkout. There are no customer accounts in version 1.
 - Two separate flows: **buy** (cart, then payment) and **rent** (booking request, then staff confirm). They never share a cart.
-- A product that is not ready to sell online shows "Get a quote", which uses the existing enquiry dialog.
+- Every visible product goes in the cart unless its stock is counted at 0. A product without a price says "Price on request". One cart holds products and rentals.
 
 ## Safety rules for everyone
 
@@ -53,7 +53,7 @@ A product is **buyable** when it is visible, `sale_enabled`, `price > 0`, `gst_r
 - `medico_order_items`: a snapshot of product id, title, SKU, HSN, GST rate, unit price in paise and quantity. Later product edits never change an old order.
 - `medico_payments`: `razorpay_payment_id` (unique), order id, amount, status, method, `refunded_paise`.
 - `medico_webhook_events`: Razorpay event id as primary key, so a repeat is ignored.
-- `medico_rental_requests`: product, dates, quantity, contact details, quoted rent and deposit, status, notes.
+- `medico_rental_requests`: product, dates, quantity, contact details, quoted rent and deposit (null = agreed on the call), status, notes, and `order_id` when it came from a cart.
 - `medico_stock_moves`: product, change, reason, order id, admin note, time. Every stock change writes one row.
 
 Order status: `pending_payment`, `paid`, `packed`, `shipped`, `delivered`, plus `cancelled`, `expired`, `refund_due`, `refunded`.
@@ -69,7 +69,7 @@ Rental status: `requested`, `confirmed`, `out`, `returned`, `cancelled`.
 5. An order becomes `paid` only after the server verifies the Razorpay signature, amount, currency and order id. The browser callback and the webhook use the same function, and running it twice changes nothing.
 6. The webhook signature is checked against the raw body with a constant-time comparison.
 7. An expired reservation returns its stock exactly once. A payment that arrives after expiry takes the stock again if available, otherwise the order becomes `refund_due` and staff are alerted.
-8. Orders over Rs 5,00,000 go to "Get a quote", because Razorpay's default payment limit is Rs 5,00,000.
+8. An order is paid online only when every line can be (`isBuyable`), a delivery charge is decided, there is no rental and the total is at most Rs 5,00,000. Any other order is placed unpaid (`placed`), and staff confirm it by phone.
 9. Rental requests take no payment, so they do not depend on `shop_open`; each item has its own `rental_enabled` switch. Rental dates are checked per day: overlapping `confirmed` and `out` bookings may not exceed `rental_units`.
 10. No live Razorpay key can be used while `RAZORPAY_MODE` is not `live`.
 
@@ -87,6 +87,21 @@ Rental status: `requested`, `confirmed`, `out`, `returned`, `cancelled`.
 Success is `{ success: true, ... }`. Failure is `{ success: false, message, code }`, as in `api/_lib/http.js`.
 
 Settings that the owner controls in Admin > Settings: delivery charge, free-delivery threshold, serviceable pincodes, whether the shop is open, grievance officer, GSTIN and medical device registration number.
+
+## Orders confirmed by phone
+
+`placed` -> `confirmed` -> `packed` -> `shipped` -> `delivered`. Payment is recorded by staff (cash, UPI, bank transfer, card) and can come at any step after `confirmed`.
+Stock is taken when staff confirm, only for products that are counted. The order row holds product money only; rent and deposit stay on each rental row.
+The checkout sends the `mode` it showed (`online` or `confirm`). If the server works out another one it answers `mode_changed`, and nothing is saved.
+`shop_delivery_charge` null means "not decided", 0 means free.
+
+## Addresses
+
+`/shop/<category>`, `/product/<id>`, `/rental/<id>`, `/order/<id>`, `/admin`. No `.html` and no query strings. Old addresses redirect (`vercel.json` and `server.js`; keep both in step). An order opens from a private link; its key stays in the browser and leaves the address bar.
+
+## Admin sign-in
+
+Password, then a 6-digit code by email. The code is asked for once `RESEND_API_KEY` and `SHOP_MAIL_FROM` are set. `ADMIN_EMAIL_CODE=off` is the way back in if email fails.
 
 ## Personal data
 
