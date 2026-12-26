@@ -8,7 +8,7 @@ const { getSettings, saveSettings } = require('./settings');
 const razorpay = require('./shop-razorpay');
 const shopOrders = require('./shop-orders');
 const shopRental = require('./shop-rental');
-const { validPincode } = require('./shop-validate');
+const { inJammuKashmir } = require('./jk-pincodes');
 const { str } = require('./text');
 
 const fail = (status, code, message, extra) => Object.assign(new Error(message), { status, code, extra });
@@ -637,8 +637,8 @@ function cleanShopSettings(b) {
     const list = Array.isArray(b.shop_pincodes) ? b.shop_pincodes : typeof b.shop_pincodes === 'string' ? b.shop_pincodes.split(/[\s,;]+/) : null;
     if (!list) throw fail(400, 'bad_setting', 'PIN codes must be a list.');
     const pins = list.map((p) => String(p).trim()).filter(Boolean);
-    const bad = pins.filter((p) => !validPincode(p));
-    if (bad.length) throw fail(400, 'bad_pincode', `These are not valid 6-digit PIN codes: ${bad.slice(0, 5).map((p) => noControl(p).slice(0, 12)).join(', ')}${bad.length > 5 ? ' and more' : ''}.`);
+    const bad = pins.filter((p) => !inJammuKashmir(p));
+    if (bad.length) throw fail(400, 'bad_pincode', `These are not PIN codes in Jammu and Kashmir: ${bad.slice(0, 5).map((p) => noControl(p).slice(0, 12)).join(', ')}${bad.length > 5 ? ' and more' : ''}.`);
     if (pins.length > 5000) throw fail(400, 'bad_setting', 'That is too many PIN codes.');
     out.shop_pincodes = [...new Set(pins)].sort();
   }

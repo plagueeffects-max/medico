@@ -34,9 +34,9 @@
     },
     orderRows(orders) {
       if (!orders.length) return empty('No orders match');
-      return `<div class="table-card"><table class="table stack cards"><thead><tr><th>Order</th><th>Buyer</th><th>Status</th><th class="num">Total</th><th>Placed</th><th>Invoice</th></tr></thead><tbody>${orders.map((o) => `
+      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Order</th><th>Buyer</th><th>Status</th><th class="num">Total</th><th>Placed</th><th>Invoice</th></tr></thead><tbody>${orders.map((o) => `
         <tr class="is-link" data-id="${h(o.id)}"><td class="title-cell"><a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${h(o.item_count)} ${o.item_count === 1 ? 'item' : 'items'}</small></td>
-        <td>${h(o.buyer_name)}<small class="muted"> ${h(o.buyer_phone)}</small></td><td>${orderBadge(o.status)}</td><td class="num">${h(rs(o.total_paise))}</td><td class="small">${h(day(o.created_at))}</td><td class="small">${h(o.invoice_number || '')}</td></tr>`).join('')}</tbody></table></div>`;
+        <td data-label="Buyer">${h(o.buyer_name)}<small class="muted"> ${h(o.buyer_phone)}</small></td><td data-label="Status">${orderBadge(o.status)}</td><td class="num" data-label="Total">${h(rs(o.total_paise))}</td><td class="small" data-label="Placed">${h(day(o.created_at))}</td><td class="small" data-label="Invoice">${h(o.invoice_number || 'none')}</td></tr>`).join('')}</tbody></table></div>`;
     },
     orderDetail(d) {
       const o = d.order;
@@ -70,9 +70,9 @@
     },
     rentalRows(list) {
       if (!list.length) return empty('No rentals match');
-      return `<div class="table-card"><table class="table stack cards"><thead><tr><th>Equipment</th><th>Customer</th><th>Dates</th><th>Status</th></tr></thead><tbody>${list.map((r) => `
-        <tr class="is-link" data-id="${h(r.id)}"><td class="title-cell">${h(r.product_title || r.product_id)}<small>${h(r.qty)} ${r.qty === 1 ? 'unit' : 'units'}</small></td><td>${h(r.buyer_name)}<small class="muted"> ${h(r.buyer_phone || '')}</small></td>
-        <td class="small">${h(dayOnly(r.from_date))} to ${h(dayOnly(r.to_date))}</td><td>${rentBadge(r.status)}</td></tr>`).join('')}</tbody></table></div>`;
+      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Equipment</th><th>Customer</th><th>Dates</th><th>Status</th></tr></thead><tbody>${list.map((r) => `
+        <tr class="is-link" data-id="${h(r.id)}"><td class="title-cell">${h(r.product_title || r.product_id)}<small>${h(r.qty)} ${r.qty === 1 ? 'unit' : 'units'}</small></td><td data-label="Customer">${h(r.buyer_name)}<small class="muted"> ${h(r.buyer_phone || '')}</small></td>
+        <td class="small" data-label="Dates">${h(dayOnly(r.from_date))} to ${h(dayOnly(r.to_date))}</td><td data-label="Status">${rentBadge(r.status)}</td></tr>`).join('')}</tbody></table></div>`;
     },
     rentalDetail(d) {
       const r = d.rental;
@@ -88,20 +88,20 @@
     },
     productRows(products) {
       if (!products.length) return empty('No products match');
-      return `<div class="table-card"><table class="table stack cards"><thead><tr><th>Product</th><th class="num">Price</th><th>GST</th><th class="num">Stock</th><th>Online</th><th>Check</th><th></th></tr></thead><tbody>${products.map((p) => `
+      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Product</th><th class="num">Price</th><th>GST</th><th class="num">Stock</th><th>Online</th><th>Check</th><th></th></tr></thead><tbody>${products.map((p) => `
         <tr data-id="${h(p.id)}"><td class="title-cell">${h(p.title)}<small>${h(p.sku || 'no SKU')} · ${h(p.category || '')}</small></td>
-        <td class="num">${p.price ? h(rupees(p.price)) : '<span class="muted">none</span>'}${p.price_max && Number(p.price_max) > Number(p.price || 0) ? `<small class="muted">old range up to ${h(rupees(p.price_max))}</small>` : ''}</td>
-        <td>${p.gst_rate === null ? '<span class="muted">none</span>' : `${h(Number(p.gst_rate))}%`}</td>
-        <td class="num">${p.stock_qty === null ? '<span class="muted">not tracked</span>' : h(p.stock_qty)} <button class="btn btn-sm btn-ghost" data-stock aria-label="Change stock of ${h(p.title)}">Change</button></td>
-        <td>${p.sale_enabled ? badge('Selling', 'badge-emerald') : badge('Quote only', 'badge-ghost')} ${p.rental_enabled ? badge('Rent', 'badge-blue') : ''}</td>
-        <td>${p.needs.map((n) => badge(NEEDS[n], 'badge-amber')).join(' ')}</td><td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
+        <td class="num" data-label="Price">${p.price ? h(rupees(p.price)) : '<span class="muted">none</span>'}${p.price_max && Number(p.price_max) > Number(p.price || 0) ? `<small class="muted">old range up to ${h(rupees(p.price_max))}</small>` : ''}</td>
+        <td data-label="GST">${p.gst_rate === null ? '<span class="muted">none</span>' : `${h(Number(p.gst_rate))}%`}</td>
+        <td class="num" data-label="Stock">${p.stock_qty === null ? '<span class="muted">not tracked</span>' : h(p.stock_qty)} <button class="btn btn-sm btn-ghost" data-stock aria-label="Change stock of ${h(p.title)}">Change</button></td>
+        <td data-label="Online">${p.sale_enabled ? badge('Selling', 'badge-emerald') : badge('Quote only', 'badge-ghost')} ${p.rental_enabled ? badge('Rent', 'badge-blue') : ''}</td>
+        <td data-label="Check">${p.needs.map((n) => badge(NEEDS[n], 'badge-amber')).join(' ') || 'nothing'}</td><td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
     },
   };
   window.AdminShopRender = R;
   if (!window.Admin) return;
 
   /* ---------------- screens ---------------- */
-  const { api, toast, toastError, busy, modal, confirmBox, setHeader, skeletonRows, $, $$, debounce } = window.Admin;
+  const { api, toast, toastError, busy, modal, confirmBox, setHeader, skeletonRows, icon, $, $$, debounce } = window.Admin;
   const views = window.Admin.views;
   const val = (root, sel) => root.querySelector(sel).value;
   const tabs = (items, active) => `<div class="tabs" role="tablist">${items.map(([id, label]) => `<button type="button" role="tab" data-tab="${h(id)}" aria-selected="${id === active}">${h(label)}</button>`).join('')}</div>`;
@@ -110,10 +110,10 @@
 
   /* Products */
   views.shopproducts = async (el) => {
-    setHeader('Shop products');
+    setHeader('Shop prices');
     let attention = ''; let q = '';
     el.innerHTML = `<p class="page-lead">Prices, tax details and the online sale and rental switches. <strong>Prices include GST.</strong></p>
-      <div class="toolbar-row"><div class="search-box-wrap"><input class="input" type="search" data-search placeholder="Search name or SKU" aria-label="Search products"></div>
+      <div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Search name or SKU" aria-label="Search products"></div>
       <select class="select toolbar-select-wrap" data-attn aria-label="Filter"></select><span class="toolbar-count" data-count></span></div><div data-list>${skeletonRows(5)}</div>`;
     const list = $('[data-list]', el);
     let data = { products: [], counts: {} };
@@ -194,7 +194,7 @@
   views.stock = async (el) => {
     setHeader('Stock');
     el.innerHTML = `<p class="page-lead">Stock changes only here, always with a reason. Every change is kept in the history below.</p>
-      <div class="toolbar-row"><div class="search-box-wrap"><input class="input" type="search" data-search placeholder="Find a product to change" aria-label="Find a product"></div></div>
+      <div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Find a product to change" aria-label="Find a product"></div></div>
       <div data-found></div><div data-lists>${skeletonRows(4)}</div><h2 class="label" style="margin-top:24px">History</h2><div data-moves></div>`;
     const draw = async () => {
       const o = (await api('GET', `shop-stock?q=${encodeURIComponent(val(el, '[data-search]'))}`)).data;
@@ -216,7 +216,7 @@
   views.orders = async (el) => {
     setHeader('Orders', '<button class="btn" data-export>Export for accountant</button>');
     let status = ''; let q = ''; let page = 1;
-    el.innerHTML = `<div data-action></div><div class="toolbar-row"><div class="search-box-wrap"><input class="input" type="search" data-search placeholder="Order number, name or phone" aria-label="Search orders"></div>
+    el.innerHTML = `<div data-action></div><div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Order number, name or phone" aria-label="Search orders"></div>
       <select class="select toolbar-select-wrap" data-status aria-label="Status"><option value="">All statuses</option>${Object.entries(ORDER_LABEL).map(([k, l]) => `<option value="${k}">${h(l)}</option>`).join('')}</select><span class="toolbar-count" data-count></span></div>
       <div data-list>${skeletonRows(5)}</div><div data-pager></div>`;
     const load = async () => {
@@ -278,7 +278,7 @@
       return;
     }
     let status = ''; let q = ''; let page = 1;
-    body.innerHTML = `<div class="toolbar-row"><div class="search-box-wrap"><input class="input" type="search" data-search placeholder="Customer or equipment" aria-label="Search rentals"></div>
+    body.innerHTML = `<div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Customer or equipment" aria-label="Search rentals"></div>
       <select class="select toolbar-select-wrap" data-status aria-label="Status"><option value="">All</option>${Object.entries(RENT_LABEL).map(([k, l]) => `<option value="${k}">${h(l)}</option>`).join('')}</select></div><div data-list></div><div data-pager></div>`;
     const load = async () => {
       const d = (await api('GET', `shop-rentals?status=${status}&q=${encodeURIComponent(q)}&page=${page}`)).data;
@@ -327,7 +327,7 @@
     el.innerHTML = `<section class="card"><div class="card-body">
       <label class="switch switch-row"><input type="checkbox" data-k="shop_open" ${s.shop_open ? 'checked' : ''}><span><strong>Shop is open</strong><small>When off, nobody can place an order or a rental request.</small></span></label>
       <div class="grid-2">${f('shop_delivery_charge', 'Delivery charge (Rs)', s.shop_delivery_charge, '0 means free delivery.', 'number', 'min="0" step="0.01"')}${f('shop_free_delivery_above', 'Free delivery above (Rs)', s.shop_free_delivery_above, '0 means no threshold.', 'number', 'min="0" step="0.01"')}</div>
-      <div class="field"><label for="s-pins">PIN codes we deliver to</label><textarea class="textarea" id="s-pins" data-k="shop_pincodes" rows="3">${h((s.shop_pincodes || []).join(', '))}</textarea><span class="hint">6-digit PIN codes separated by commas or spaces. Leave empty to deliver everywhere.</span></div>
+      <div class="field"><label for="s-pins">PIN codes we deliver to</label><textarea class="textarea" id="s-pins" data-k="shop_pincodes" rows="3">${h((s.shop_pincodes || []).join(', '))}</textarea><span class="hint">6-digit PIN codes separated by commas or spaces. Leave empty to deliver to all of Jammu and Kashmir.</span></div>
       ${f('shop_grievance_officer', 'Grievance officer (name and contact)', s.shop_grievance_officer)}${f('shop_device_reg_no', 'Medical device registration number', s.shop_device_reg_no)}
       <button class="btn btn-primary" data-save>Save settings</button></div></section>
       <h2 class="label" style="margin-top:24px">Recent changes</h2><div data-audit>${R.auditRows(res.audit || [])}</div>`;

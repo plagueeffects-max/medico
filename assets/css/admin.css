@@ -1368,4 +1368,18 @@ body.has-savebar .toasts { bottom: 88px; }
 .notice-banner-body { min-width: 0; overflow-wrap: anywhere; }
 .notice-banner-body .list li { flex-wrap: wrap; overflow-wrap: anywhere; }
 .table td.num { white-space: nowrap; }
-.table.cards td { min-width: 0; overflow-wrap: anywhere; }
+
+/* Shop tables have no photo, so they do not use the .cards layout: plain columns on desktop, label and value rows on a phone */
+.shop-table td { overflow-wrap: anywhere; }
+.shop-table td small { display: block; }
+.shop-table .title-cell { min-width: 170px; }
+.shop-table .badge { margin: 2px 0; }
+.modal fieldset, dialog fieldset { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 14px; margin: 0 0 14px; }
+@media (max-width: 860px) {
+  .table.stack.shop-table tr { padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas); }
+  .table.stack.shop-table td { padding: 4px 0; text-align: left; white-space: normal; }
+  .table.stack.shop-table td[data-label] { position: relative; padding-left: 90px; min-height: 28px; }
+  .table.stack.shop-table td[data-label]::before { position: absolute; left: 0; min-width: 0; }
+  .table.stack.shop-table .title-cell { min-width: 0; padding-bottom: 8px; }
+}
+
