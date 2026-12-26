@@ -89,6 +89,8 @@ async function shopSchema() {
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_orders_status ON medico_orders(status, created_at DESC)`);
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_orders_hold ON medico_orders(hold_expires_at) WHERE status = 'pending_payment'`);
 
+  await q(`CREATE UNIQUE INDEX IF NOT EXISTS idx_medico_orders_invoice ON medico_orders(invoice_number) WHERE invoice_number IS NOT NULL`);
+
   // Snapshot of what was sold; later product edits never change an old order
   await q(`CREATE TABLE IF NOT EXISTS medico_order_items (
     id SERIAL PRIMARY KEY,

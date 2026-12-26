@@ -6,7 +6,7 @@
     "dev": "node server.js",
     "db:setup": "node scripts/db-setup.js",
     "test:smoke": "node scripts/smoke-test.js",
-    "test:shop": "node scripts/shop-test.js"
+    "test:shop": "node scripts/shop-test.js && node scripts/shop-api-test.js && node scripts/shop-admin-test.js"
   },
   "keywords": [],
   "author": "",

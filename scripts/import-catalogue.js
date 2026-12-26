@@ -1,15 +1,18 @@
 /**
- * Imports the saved old-site catalogue (70 products) into the LOCAL database.
+ * Imports the saved old-site catalogue (70 products) into the local database, or the live one with --live.
  * Spec: docs/shop-spec.md, "Catalogue import".
  *
  *   node scripts/import-catalogue.js                       dry run, reads source only (no database)
  *   MEDICO_LOCAL_DB=1 node scripts/import-catalogue.js     dry run against the local database, prints differences
  *   MEDICO_LOCAL_DB=1 node scripts/import-catalogue.js --write   inserts / updates products and writes images
+ *   node --env-file=.env scripts/import-catalogue.js --live           dry run against the LIVE database
+ *   node --env-file=.env scripts/import-catalogue.js --live --write   writes to the LIVE database (deploy the images first)
  *   node scripts/import-catalogue.js --report              also (re)writes docs/catalogue-review.md
  *
  * Safety:
- * - Never reads .env and never loads dotenv. --write refuses unless MEDICO_LOCAL_DB=1.
- * - Without MEDICO_LOCAL_DB=1 the database is not opened at all (a Neon URL in the environment is ignored).
+ * - Never loads dotenv. --write refuses unless MEDICO_LOCAL_DB=1 or --live is given.
+ * - All rows are written in one transaction: all or none.
+ * - Without MEDICO_LOCAL_DB=1 or --live the database is not opened at all (a Neon URL in the environment is ignored).
  * - Matches existing rows by source_id. A re-run with no source change reports 0 changes.
  * - Never overwrites what the owner edits: price, stock, GST, HSN, origin, sale/rental switches,
  *   rent, deposit, units, visibility, sort order. Those are written on insert only.
@@ -43,6 +46,8 @@ const CHILD_OVERRIDE = { 'SURGICAL LIGHT': 'Surgical Equipment', 'OPERATING MICR
 const args = new Set(process.argv.slice(2));
 const WRITE = args.has('--write');
 const REPORT = args.has('--report');
+const LIVE = args.has('--live');
+const canOpen = () => (LIVE ? !db.isLocal() && db.hasDb() : db.isLocal());
 
 const text = (v) => (v === null || v === undefined ? '' : String(v));
 const trim = (v) => text(v).replace(/\s+/g, ' ').trim();
@@ -249,7 +254,7 @@ const short = (v) => { const s = norm(v) ?? '(empty)'; return s.length > 70 ? `$
 async function plan(products) {
   const existing = new Map();
   const idTaken = new Map();
-  if (db.isLocal()) {
+  if (canOpen()) {
     const rows = await db.query('SELECT * FROM medico_products');
     for (const r of rows) { idTaken.set(r.id, r); if (r.source_id) existing.set(r.source_id, r); }
   }
@@ -270,43 +275,45 @@ async function plan(products) {
 }
 
 async function applyPlan(pl) {
+  const statements = [];
   let sort = 0;
   const [{ m }] = await db.query('SELECT COALESCE(MAX(sort_order), 0) AS m FROM medico_products');
   sort = Number(m);
   for (const p of pl.inserts) {
     const v = ownedValues(p);
     sort += 1;
-    await db.query(
+    statements.push([
       `INSERT INTO medico_products (id, source_id, title, category, subcategory, brand, kind, price, price_max, stock, description, long_description,
          in_the_box, sku, model_number, main_image, gallery_images, brochure_url, fits, sale_enabled, rental_enabled, rent_per_day, stock_qty,
          rental_units, sort_order)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Order on Request',$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18::jsonb,false,false,$19,$20,$21,$22)`,
       [p.id, p.source_id, v.title, v.category, v.subcategory, v.brand, v.kind, p.price, v.price_max, v.description, v.long_description,
         v.in_the_box, v.sku, v.model_number, v.main_image, JSON.stringify(v.gallery_images), v.brochure_url, JSON.stringify(v.fits),
-        p.rent_per_day, p.stock_qty, p.rental_units, sort]
-    );
+        p.rent_per_day, p.stock_qty, p.rental_units, sort],
+    ]);
   }
   for (const { p, diffs } of pl.updates) {
     const sets = diffs.map((d, i) => `${d.field} = $${i + 2}${JSONB.has(d.field) ? '::jsonb' : ''}`).join(', ');
-    await db.query(
+    statements.push([
       `UPDATE medico_products SET ${sets}, updated_at = now() WHERE source_id = $1`,
-      [p.source_id, ...diffs.map((d) => (JSONB.has(d.field) ? JSON.stringify(d.to) : d.to))]
-    );
+      [p.source_id, ...diffs.map((d) => (JSONB.has(d.field) ? JSON.stringify(d.to) : d.to))],
+    ]);
   }
+  if (statements.length) await db.transaction(statements);
 }
 
 // ---- main ----------------------------------------------------------------------------------
 
 async function main() {
-  if (WRITE && !db.isLocal()) {
-    console.error('Refusing to write: set MEDICO_LOCAL_DB=1. This import only writes to the local database.');
+  if ((WRITE || LIVE) && !canOpen()) {
+    console.error('Refusing: set MEDICO_LOCAL_DB=1 for the local database, or pass --live with DATABASE_URL set (not both).');
     process.exit(1);
   }
   const products = loadSource();
   const imgs = await inspectImages(products);
   const issues = findIssues(products);
 
-  console.log(`Mode: ${WRITE ? 'WRITE (local database)' : 'dry run'}; database: ${db.isLocal() ? 'local PGlite' : 'not opened'}`);
+  console.log(`Mode: ${WRITE ? 'WRITE' : 'dry run'}; database: ${!canOpen() ? 'not opened' : LIVE ? 'LIVE' : 'local PGlite'}`);
   console.log(`Source: ${SOURCE}`);
   console.log('');
   console.log('Report');
@@ -327,7 +334,7 @@ async function main() {
   }
 
   console.log('');
-  if (db.isLocal()) {
+  if (canOpen()) {
     try {
       const pl = await plan(products);
       console.log(`Database: ${pl.inserts.length} to insert, ${pl.updates.length} to update, ${pl.same} unchanged, ${pl.clashes.length} id clashes`);
@@ -349,7 +356,7 @@ async function main() {
       await db.close();
     }
   } else {
-    console.log('Database not read (MEDICO_LOCAL_DB is not 1): every product would count as new. Nothing written.');
+    console.log('Database not read (no MEDICO_LOCAL_DB=1 or --live): every product would count as new. Nothing written.');
   }
 }
 

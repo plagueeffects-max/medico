@@ -85,12 +85,14 @@ async function paidOrder(productId, { name = 'Test Buyer', qty = 1 } = {}) {
   const items = [{ id: productId, qty }];
   const q = await orders.quote({ items });
   const o = await orders.createOrder({
-    items, buyer: { name, phone: `9${String(700000000 + (++seq)).padStart(9, '0')}`, email: '' },
+    items, buyer: { name: 'Test Buyer', phone: `9${String(700000000 + (++seq)).padStart(9, '0')}`, email: '' },
     address: { line1: '12 Test Road, Shergarhi', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190008' },
     expectedTotalPaise: q.totalPaise, idempotencyKey: `adm-key-${seq}-${crypto.randomBytes(4).toString('hex')}`, consent: true, buyerGstin: '01AALPI4731K1ZV',
   }, `ip-${seq}`);
   const p = fake.pay(o.razorpayOrderId);
   await orders.applyPayment({ razorpayOrderId: o.razorpayOrderId, payment: p });
+  // Checkout refuses names with tags or formulas; the admin must still be safe if one is ever stored.
+  await db.query(`UPDATE medico_orders SET buyer_name = $2 WHERE id = $1`, [o.orderId, name]);
   return { id: o.orderId, payId: p.id, o };
 }
 const pendingOrder = async (productId, name = 'Pending Buyer') => {
