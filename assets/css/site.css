@@ -454,7 +454,7 @@ ul, ol { list-style: none; }
   background: #ffffff;
   border: 1px solid rgba(11, 18, 32, 0.08);
   box-shadow: 0 24px 60px -20px rgba(9, 13, 22, 0.18), 0 2px 6px rgba(11, 18, 32, 0.04);
-  max-height: calc(100dvh - var(--header-h) - 34px);
+  max-height: calc(100dvh - var(--header-h) - 74px); /* 40px of this is the offer strip */
   overflow-y: auto;
 }
 .nav-menu-panel a { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; transition: background-color 0.2s var(--ease); }

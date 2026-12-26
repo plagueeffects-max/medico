@@ -631,6 +631,16 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.strictEqual(await find(), undefined);
     assert.strictEqual((await call('GET', 'shop-offers', undefined, { login: false })).status, 401);
   });
+  await test('offers: opening and closing the shop in the admin controls the strip', async () => {
+    const strip = async () => (await require('../api/_lib/offers').stripOffer());
+    const { id } = await okData(call('POST', 'shop-offers', { name: 'Strip offer', kind: 'percent', value: '5', applies_to: 'sale', active: true, show_strip: true }));
+    await prod('strip-1', { price: 100, gst: 5, stock: 3, origin: 'India' });
+    await db.query(`UPDATE medico_products SET sale_enabled = TRUE, is_visible = TRUE WHERE id = 'strip-1'`);
+    await okData(call('PUT', 'shop-settings', { shop_open: false })); assert.strictEqual(await strip(), null);
+    await okData(call('PUT', 'shop-settings', { shop_open: true })); assert.strictEqual((await strip()).name, 'Strip offer');
+    assert.strictEqual((await okData(call('GET', 'shop-offers'))).offers.find((o) => o.id === id).on_strip, true);
+    await okData(call('DELETE', 'shop-offers', undefined, { qs: `?id=${id}` }));
+  });
   await test('accountant export: a discount lowers the taxable value and both files show it', async () => {
     await prod('disc-1', { price: 1120, gst: 12, stock: 5, origin: 'India' });
     const o = await paidOrder('o-1');

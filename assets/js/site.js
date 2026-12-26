@@ -70,6 +70,7 @@ if (strip) {
   strip.addEventListener('click', (e) => {
     if (!e.target.closest('button')) return;
     strip.hidden = true;
+    if (root.classList.contains('menu-open')) setMenu(true); // the header moved up: move the open menu with it
     try { localStorage.setItem(OFF, strip.dataset.offer); } catch { /* private mode: hidden for this page only */ }
   });
   // Nothing to sell to someone who is already paying

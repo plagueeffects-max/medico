@@ -87,13 +87,13 @@
       return dayCount(from, to);
     }
     // The server prices the rental, so the total here is the one staff will see
-    let price = null; let seq = 0; let timer = 0; let codeText = '';
+    let price = null; let failed = false; let seq = 0; let timer = 0; let codeText = '';
     const code = { get: () => codeText, set: (v) => { codeText = v; } };
     const showCode = C.codeBox($('rent-code'), code, () => paint());
     function draw() {
       const days = price ? price.days : 0;
       const q = qty();
-      $('rent-rent').textContent = price ? money(price.rentPaise) : 'Choose dates';
+      $('rent-rent').textContent = price ? money(price.rentPaise) : failed ? 'Price did not load' : 'Choose dates';
       C.paintDiscount($('rent-discount'), price ? price.discountPaise : 0, price && price.offer ? price.offer.name : '');
       $('rent-deposit').textContent = money(deposit() * q);
       $('rent-total').textContent = price ? money(price.totalPaise) : '';
@@ -107,11 +107,12 @@
       clearTimeout(timer);
       const mine = ++seq;
       const days = span();
-      if (!days || days > MAX_DAYS || $('r-from').value < today) { price = null; draw(); return; }
+      if (!days || days > MAX_DAYS || $('r-from').value < today) { price = null; failed = false; draw(); return; }
       timer = setTimeout(async () => {
         const res = await api('rental-quote', { method: 'POST', body: { productId: product.id, from: $('r-from').value, to: $('r-to').value, qty: qty(), code: codeText } });
         if (mine !== seq) return;
         price = res.ok ? res.data : null;
+        failed = !res.ok;
         draw();
       }, 200);
     }
@@ -182,7 +183,7 @@
           return showAlert(m);
         }
         case 'price_changed':
-          price = d.quote || null; draw();
+          seq += 1; price = d.quote || null; failed = !price; draw();
           return showAlert(m);
         case 'no_availability':
           return showAlert(d.firstFullDay ? `Not enough units are free on ${prettyDate(d.firstFullDay)}. Please try other dates, or call us.` : 'We do not have that many units for those dates. Please try other dates or fewer units, or call us.',
@@ -209,6 +210,7 @@
           to: $('r-to').value,
           qty: qty(),
           code: codeText,
+          expectedTotalPaise: price ? price.totalPaise : 0, // 0: no total seen yet, so the server sends one back to check
           buyer: { name: $('r-name').value.trim(), phone: $('r-phone').value.trim(), email: $('r-email').value.trim() },
           consent: { data: true },
         },

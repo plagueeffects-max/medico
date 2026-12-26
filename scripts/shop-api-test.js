@@ -890,6 +890,18 @@ async function http(method, url, raw, headers = {}) {
     assert.strictEqual((await orders.quote({ items: cart, code: 'ONCE' })).codeError, '');
   });
 
+  await test('offer: a buyer who left the payment page can change the cart and order again with their one-use code', async () => {
+    await noOffers(); await offer({ code: 'AGAIN', value: 30, usage_limit: 1 });
+    const phone = nextPhone();
+    const first = await place(cart, { code: 'AGAIN', phone });
+    const replaces = { orderId: first.orderId, token: first.token };
+    const items = [{ id: 'of-a', qty: 2 }];
+    const q = await orders.quote({ items, code: 'AGAIN', replaces });
+    const second = await orders.createOrder({ items, code: 'AGAIN', replaces, buyer: { name: 'Test Buyer', phone, email: '' }, address: addr, expectedTotalPaise: q.totalPaise, idempotencyKey: 'again-key-0001', consent: true }, nextIp());
+    assert.ok((await orderRow(second.orderId)).discount_paise > 0);
+    assert.strictEqual((await orderRow(first.orderId)).status, 'cancelled');
+  });
+
   await test('offer: used up or edited between pricing and saving. The order is refused with the new total and no stock moves', async () => {
     await noOffers(); const { id } = await offer({ code: 'RACE', value: 30 });
     const before = await stockOf('of-a');
@@ -921,7 +933,11 @@ async function http(method, url, raw, headers = {}) {
     assert.strictEqual(r.totalPaise, q.totalPaise);
     const [row] = await db.query(`SELECT * FROM medico_rental_requests WHERE id = $1`, [r.requestId]);
     assert.deepStrictEqual([row.rent_paise, row.discount_paise, row.deposit_paise, row.offer_label], [200000, 40000, 500000, 'Rent offer (STAY)']);
-    const next = await rental.createRental(body(), nextIp());
+    const count = async () => (await db.query(`SELECT count(*)::int AS n FROM medico_rental_requests`))[0].n;
+    const before = await count();
+    const err = await rejectsWith(rental.createRental({ ...body(), expectedTotalPaise: q.totalPaise }, nextIp()), 'price_changed');
+    assert.strictEqual(err.extra.quote.totalPaise, 700000); assert.strictEqual(await count(), before, 'nothing saved at a price the customer did not see');
+    const next = await rental.createRental({ ...body(), expectedTotalPaise: 700000 }, nextIp());
     assert.strictEqual(next.discountPaise, 0); assert.match(next.codeError, /used up/);
     assert.match((await orders.quote({ items: cart, code: 'STAY' })).codeError, /rentals only/);
   });
@@ -937,8 +953,12 @@ async function http(method, url, raw, headers = {}) {
     assert.strictEqual(s.href, '/shop.html');
     await saveSettings({ shop_open: false });
     try { assert.strictEqual(await offers.stripOffer(), null, 'no product offer while the shop is closed'); } finally { await saveSettings({ shop_open: true }); }
+    await noOffers(); await offer({ name: 'Both', applies_to: 'both', show_strip: true });
+    assert.match((await offers.stripOffer()).text, /^10% off products and rentals/);
+    await saveSettings({ shop_open: false });
+    try { const c = await offers.stripOffer(); assert.match(c.text, /^10% off rentals/); assert.strictEqual(c.href, '/rental.html'); } finally { await saveSettings({ shop_open: true }); }
     const r = await http('GET', '/api/shop/offers', '');
-    assert.strictEqual(r.json.offer.name, 'Winter offer');
+    assert.strictEqual(r.json.offer.name, 'Both');
     await noOffers();
   });
 

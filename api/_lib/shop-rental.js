@@ -87,6 +87,10 @@ async function createRental(body, ipHash) {
   const full = usage.find((u) => u.used + qty > p.rental_units);
   if (full) throw fail(409, 'no_availability', `Not enough units are free on ${full.day}. Please try other dates.`, { firstFullDay: full.day });
 
+  // The customer agreed to the total on screen. If an offer ended since then, show the new one first.
+  if (body.expectedTotalPaise !== undefined && Number(body.expectedTotalPaise) !== r.totalPaise) {
+    throw fail(409, 'price_changed', 'The total has changed. Please check it and send again.', { quote: publicPrice(r) });
+  }
   const insert = [
     `INSERT INTO medico_rental_requests (product_id, from_date, to_date, qty, buyer_name, buyer_phone, buyer_email,
        rent_paise, deposit_paise, consent_at, notes, discount_paise, offer_id, offer_label)
@@ -98,7 +102,7 @@ async function createRental(body, ipHash) {
     return { requestId: done[done.length - 1][0].id, ...publicPrice(r) };
   } catch (err) {
     if (!(err.code === '22012' || /division by zero/i.test(err.message || ''))) throw err;
-    throw fail(409, 'price_changed', 'The offer has changed. Please check the new total and send again.', { quote: await quoteRental(body) });
+    throw fail(409, 'price_changed', 'The total has changed. Please check it and send again.', { quote: await quoteRental(body) });
   }
 }
 

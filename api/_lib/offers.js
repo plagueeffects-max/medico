@@ -100,14 +100,16 @@ async function stripOffer() {
   const [o] = await withTimeout(query(
     `SELECT o.*, ${lastDay('o.ends_at')} AS last_day,
             EXISTS (SELECT 1 FROM medico_products WHERE is_visible AND sale_enabled)
-              AND EXISTS (SELECT 1 FROM medico_admin_settings WHERE key = 'shop_open' AND value::text = 'true') AS can_buy,
+              AND EXISTS (SELECT 1 FROM medico_admin_settings WHERE key = 'shop_open' AND value #>> '{}' = 'true') AS can_buy,
             EXISTS (SELECT 1 FROM medico_products WHERE is_visible AND rental_enabled) AS can_rent
        FROM medico_offers o
       WHERE o.show_strip AND ${LIVE} AND (o.usage_limit IS NULL OR ${used()} < o.usage_limit)
       ORDER BY o.created_at DESC`).then((rows) => rows.filter((r) => (r.can_buy && r.applies_to !== 'rental') || (r.can_rent && r.applies_to !== 'sale'))), 2000);
   if (!o) return null;
   const rent = o.applies_to === 'rental' || !o.can_buy;
-  return { key: `${o.id}.${o.version}`, name: o.name, text: describe(o), href: rent ? '/rental.html' : '/shop.html', link: rent ? 'See rentals' : 'See products' };
+  // Say only what can be used today: "products and rentals" is wrong while one side is closed
+  const usable = o.applies_to !== 'both' ? o.applies_to : !o.can_buy ? 'rental' : !o.can_rent ? 'sale' : 'both';
+  return { key: `${o.id}.${o.version}.${usable}`, name: o.name, text: describe({ ...o, applies_to: usable }), href: rent ? '/rental.html' : '/shop.html', link: rent ? 'See rentals' : 'See products' };
 }
 
 // ---------- admin ----------
@@ -150,7 +152,7 @@ async function listOffers() {
                  WHEN o.usage_limit IS NOT NULL AND ${used()} >= o.usage_limit THEN 'used_up' ELSE 'live' END AS state, o.version
        FROM medico_offers o ORDER BY o.created_at DESC`);
   const strip = await stripOffer().catch(() => null);
-  return { offers: rows.map(({ version, ...o }) => ({ ...o, summary: describe(o), on_strip: Boolean(strip) && strip.key === `${o.id}.${version}` })) };
+  return { offers: rows.map(({ version, ...o }) => ({ ...o, summary: describe(o), on_strip: Boolean(strip) && strip.key.startsWith(`${o.id}.${version}.`) })) };
 }
 
 const FIELDS = ['name', 'code', 'kind', 'value', 'applies_to', 'min_spend', 'max_discount', 'usage_limit', 'active', 'show_strip'];
