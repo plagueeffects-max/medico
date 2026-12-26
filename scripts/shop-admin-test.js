@@ -64,7 +64,7 @@ function mockRes() { return { statusCode: 0, headers: {}, body: '', setHeader(k,
 async function call(method, route, body, { login = true, qs = '', cookie = COOKIE } = {}) {
   const raw = body === undefined ? '' : JSON.stringify(body);
   const req = Readable.from(raw ? [Buffer.from(raw)] : []);
-  Object.assign(req, { method, url: `/api/admin/${route}${qs}`, headers: { 'content-type': 'application/json', host: 'x.test', ...(login ? { cookie } : {}) } });
+  Object.assign(req, { method, url: `/api/admin/${route}${qs}`, headers: { 'user-agent': 'Mozilla/5.0 test', 'content-type': 'application/json', host: 'x.test', ...(login ? { cookie } : {}) } });
   const res = mockRes();
   await admin(req, res);
   const json = /json/.test(res.headers['content-type'] || '') ? JSON.parse(res.body || '{}') : null;
@@ -667,7 +667,7 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
 
   await test('routes need the same-origin check and reject unknown methods', async () => {
     const req = Readable.from([Buffer.from('{}')]);
-    Object.assign(req, { method: 'POST', url: '/api/admin/shop-stock', headers: { cookie: COOKIE, host: 'x.test', origin: 'https://evil.example' } });
+    Object.assign(req, { method: 'POST', url: '/api/admin/shop-stock', headers: { 'user-agent': 'Mozilla/5.0 test', cookie: COOKIE, host: 'x.test', origin: 'https://evil.example' } });
     const res = mockRes();
     await admin(req, res);
     assert.strictEqual(res.statusCode, 403);

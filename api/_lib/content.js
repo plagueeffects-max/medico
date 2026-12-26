@@ -77,6 +77,8 @@ function productOut(row) {
   }
   out.orderable = isOrderable(row);
   out.rentable = rentable;
+  // Only the fact, never the count
+  if (row.stock_qty > 0 && row.stock_qty <= (row.low_stock_at ?? 3)) out.fewLeft = true;
   // Only the fact, never the rate: the owner has not switched online renting on yet
   if (isOfferedForRent(row)) out.rentalOffered = true;
   return out;

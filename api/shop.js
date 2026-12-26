@@ -4,6 +4,7 @@
 const { getQuery, pathOf, readBody, send, ipHash } = require('./_lib/http');
 const orders = require('./_lib/shop-orders');
 const { quoteRental } = require('./_lib/shop-rental');
+const { refuse } = require('./_lib/guard');
 const { stripOffer } = require('./_lib/offers');
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -38,6 +39,8 @@ module.exports = async (req, res) => {
   const q = getQuery(req);
   const fn = Object.prototype.hasOwnProperty.call(ROUTES, routeOf(req, q)) ? ROUTES[routeOf(req, q)] : null;
   if (!fn) return send(res, 404, { success: false, message: 'Not found.', code: 'not_found' }, NO_STORE);
+  // Prices are asked for on every change of the cart. Codes are guessed through the same door, so it is not wide open.
+  if (refuse(req, res, routeOf(req, q) === 'quote' ? 'quote' : 'shop', routeOf(req, q) === 'quote' ? 40 : 60)) return undefined;
   try {
     return await fn(req, res, q);
   } catch (err) {

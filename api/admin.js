@@ -6,6 +6,7 @@ const { query, transaction, hasDb } = require('./_lib/db');
 const { getQuery, pathOf, readBody, send, siteUrl } = require('./_lib/http');
 const auth = require('./_lib/auth');
 const mail = require('./_lib/shop-mail');
+const { refuse } = require('./_lib/guard');
 const { getSettings, saveSettings, SETTINGS_DEFAULTS } = require('./_lib/settings');
 const { sanitizeArticle, sanitizeInline, countMarkers } = require('./_lib/sanitize');
 const { str, strList, slugify } = require('./_lib/text');
@@ -80,7 +81,9 @@ async function signIn(req, res) {
   res.setHeader('Set-Cookie', [auth.cookieHeader(auth.createToken(process.env.ADMIN_EMAIL), auth.MAX_AGE), auth.cookieHeader('', 0, auth.CODE_COOKIE)]);
   return ok(res, { email: process.env.ADMIN_EMAIL });
 }
-const logout = (req, res) => { res.setHeader('Set-Cookie', auth.cookieHeader('', 0)); return ok(res); };
+const logout = (req, res) => {
+  if (req.method !== 'POST') return methodNot(res); // a link on another site must not sign the owner out
+  res.setHeader('Set-Cookie', auth.cookieHeader('', 0)); return ok(res); };
 const me = (req, res, q, user) => ok(res, { email: user.sub, ai: aiConfigured() });
 
 /* ---------------- overview ---------------- */
@@ -526,6 +529,7 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Robots-Tag', 'noindex');
   if (!fn) return fail(res, 'Not found.', 404);
+  if (refuse(req, res, PUBLIC.has(name) ? 'login' : 'admin', PUBLIC.has(name) ? 20 : 300)) return undefined;
   if (req.method !== 'GET' && !sameOrigin(req)) return fail(res, 'Cross-site request blocked.', 403);
   const user = auth.session(req);
   if (!PUBLIC.has(name) && !user) return fail(res, 'Please sign in again.', 401);

@@ -5,14 +5,13 @@ const { query } = require('./db');
 const { cookies, ipHash } = require('./http');
 
 const COOKIE = 'medico_admin';
-const MAX_AGE = 7 * 24 * 60 * 60; // seconds
+const MAX_AGE = 12 * 60 * 60; // seconds: one working day
 const MAX_FAILS = 8; // per IP per 15 minutes
 
-/** Signing key. ADMIN_SESSION_SECRET is preferred; without it a key is derived from ADMIN_PASSWORD. */
+/** Signing key. The password is always part of it, so changing ADMIN_PASSWORD signs every device out at once. */
 function secret() {
-  if (process.env.ADMIN_SESSION_SECRET) return process.env.ADMIN_SESSION_SECRET;
-  if (process.env.ADMIN_PASSWORD) return crypto.createHash('sha256').update(`medico-session:${process.env.ADMIN_PASSWORD}`).digest('hex');
-  return '';
+  const { ADMIN_SESSION_SECRET: s = '', ADMIN_PASSWORD: p = '' } = process.env;
+  return p ? crypto.createHash('sha256').update(`medico-session:${s}:${p}`).digest('hex') : '';
 }
 
 const same = (a, b) => crypto.timingSafeEqual(
@@ -98,10 +97,13 @@ module.exports = { CODE_COOKIE, CODE_AGE, createChallenge, readChallenge, codeMa
 if (require.main === module) {
   const assert = require('assert');
   process.env.ADMIN_SESSION_SECRET = 'test-secret';
+  process.env.ADMIN_PASSWORD = 'first';
   const t = createToken('a@b.c');
   assert(verifyToken(t));
   assert(!verifyToken(t.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'))));
   assert(!verifyToken('x.y'));
+  process.env.ADMIN_PASSWORD = 'second'; assert(!verifyToken(t)); // a new password signs everyone out
+  process.env.ADMIN_PASSWORD = 'first'; assert(verifyToken(t));
   const expired = Buffer.from(JSON.stringify({ sub: 'a', exp: Date.now() - 1 })).toString('base64url');
   assert(!verifyToken(`${expired}.${sign(expired)}`));
   const c = createChallenge('123456');

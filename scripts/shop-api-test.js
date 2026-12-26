@@ -120,7 +120,7 @@ async function http(method, url, raw, headers = {}) {
     return { status: r.status, json: await r.json(), headers: Object.fromEntries(r.headers) };
   }
   const req = Readable.from(raw ? [Buffer.from(raw)] : []);
-  Object.assign(req, { method, url, headers: { 'content-type': 'application/json', ...headers } });
+  Object.assign(req, { method, url, headers: { 'user-agent': 'Mozilla/5.0 test', 'content-type': 'application/json', ...headers } });
   const res = mockRes();
   await shopApi(req, res);
   return { status: res.statusCode, json: JSON.parse(res.body || '{}'), headers: res.headers };
@@ -414,7 +414,7 @@ async function http(method, url, raw, headers = {}) {
 
   await test('Vercel body parsing: JSON routes accept a parsed body, and the webhook never goes through that handler', async () => {
     const res = mockRes();
-    await shopApi({ method: 'POST', url: '/api/shop/quote', headers: {}, body: { items: [{ id: 'q-ok', qty: 1 }] } }, res);
+    await shopApi({ method: 'POST', url: '/api/shop/quote', headers: { 'user-agent': 'Mozilla/5.0 test' }, body: { items: [{ id: 'q-ok', qty: 1 }] } }, res);
     assert.strictEqual(res.statusCode, 200);
     const routes = require('../vercel.json').routes.filter((r) => r.src?.startsWith('/api/shop'));
     assert.strictEqual(routes.find((r) => new RegExp(`^${r.src}$`).test('/api/shop/webhook')).dest, '/api/shop-webhook');

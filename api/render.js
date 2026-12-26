@@ -11,6 +11,7 @@ const { getSettingsSafe } = require('./_lib/settings');
 const { ldJson, orgLd, abs } = require('./_lib/seo');
 const { catSlug, escHtml, plainText } = require('./_lib/text');
 const { isOfferedForRent } = require('./_lib/shop');
+const { refuse } = require('./_lib/guard');
 const { stripOffer } = require('./_lib/offers');
 
 const CACHE = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=86400' };
@@ -216,6 +217,7 @@ function rentalHead(ed, id, rows) {
 module.exports = async (req, res) => {
   const q = getQuery(req);
   let page = q.page || 'index';
+  if (refuse(req, res, 'page', 90)) return undefined;
 
   // Old query-string article/product URLs move to the clean ones
   if (page === 'post' && !q.slug && q.id) return send(res, 301, '', { Location: `/blog/${encodeURIComponent(q.id)}` });

@@ -16,3 +16,5 @@ README.md
 .playwright-mcp/
 .vscode/
 .local-db/
+.env
+.env.*

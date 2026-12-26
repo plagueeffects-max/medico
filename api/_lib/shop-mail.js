@@ -75,6 +75,9 @@ async function orderPlaced(id) {
                FROM medico_rental_requests r JOIN medico_products p ON p.id = r.product_id WHERE r.order_id = $1 ORDER BY r.id`, [id]),
       getSettings(),
     ]);
+    // Anyone can type any address, so one inbox gets at most two of these a day from us
+    const [{ n }] = o.buyer_email ? await query(`SELECT count(*)::int AS n FROM medico_orders WHERE lower(buyer_email) = lower($1) AND created_at > now() - interval '1 day'`, [o.buyer_email]) : [{ n: 0 }];
+    if (n > 2) o.buyer_email = null;
     await withTimeout(Promise.all(composePlaced(o, items, rentals, s).map((m, i) => send(`order-placed-${id}-${i}`, m))), 4000);
   } catch (err) {
     console.error('[shop mail] not sent for order', id, err.message);

@@ -4,6 +4,8 @@
 // Google returns at most 5 reviews per request ("most relevant").
 
 const SEARCH_QUERY = 'Medico Scientific Service Centre, Iqbal Complex, Srinagar';
+const KEEP_MS = 60 * 60 * 1000;
+let kept = null; // every request to Google costs money, whatever the visitor adds to the address
 let cachedPlaceId = process.env.GOOGLE_PLACE_ID || null;
 
 async function findPlaceId(key) {
@@ -28,6 +30,12 @@ module.exports = async (req, res) => {
     if (!key) {
         res.setHeader('Cache-Control', 'public, s-maxage=3600');
         return res.status(200).json({ success: false, configured: false, reviews: [], message: 'Reviews not configured.' });
+    }
+
+    const CACHE = 'public, s-maxage=86400, stale-while-revalidate=604800';
+    if (kept && Date.now() - kept.at < KEEP_MS) {
+        res.setHeader('Cache-Control', CACHE);
+        return res.json(kept.body);
     }
 
     try {
@@ -55,14 +63,15 @@ module.exports = async (req, res) => {
             }));
 
         // Cache at the edge for a day; serve stale for a week while refreshing.
-        res.setHeader('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=604800');
-        return res.json({
+        res.setHeader('Cache-Control', CACHE);
+        kept = { at: Date.now(), body: {
             success: true,
             rating: place.rating,
             count: place.userRatingCount,
             url: place.googleMapsUri,
             reviews
-        });
+        } };
+        return res.json(kept.body);
     } catch (err) {
         console.error('google-reviews:', err.message);
         return res.status(502).json({ success: false, message: 'Could not load reviews.' });

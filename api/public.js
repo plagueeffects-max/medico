@@ -9,6 +9,7 @@ const { postOut, productOut, getPublishedPostRows, getPostRow, getProductRows, g
 const { sitemapXml, robotsTxt, llmsTxt } = require('./_lib/seo');
 const { str } = require('./_lib/text');
 const { validName, validEmail } = require('./_lib/shop-validate');
+const { refuse } = require('./_lib/guard');
 const googleReviews = require('./_lib/google-reviews');
 
 const SHORT_CACHE = { 'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=600' };
@@ -78,12 +79,16 @@ async function media(req, res, q) {
  * WhatsApp and others render WebP previews unreliably. Any failure falls back to the
  * section's static card, so a share never ends up without a picture.
  */
+const cards = new Map(); // drawing a card is slow, so the last ones are kept: a made-up ?v= cannot make us redraw
 async function og(req, res, q) {
   const kind = q.kind === 'product' ? 'product' : 'post';
   const fallback = `/images/og/${kind === 'product' ? 'shop' : 'blog'}.jpg`;
   try {
     const row = kind === 'product' ? await withTimeout(getProductRow(q.id), 3000) : await withTimeout(getPostRow(q.id), 3000);
     if (!row) throw new Error('not found');
+    const cardHead = { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800' };
+    const cardKey = `${kind}:${row.id}:${new Date(row.updated_at).getTime()}`;
+    if (cards.has(cardKey)) return send(res, 200, cards.get(cardKey), cardHead);
     const pic = kind === 'product' ? productOut(row).mainImage : postOut(row).image;
     // Fetch from this deployment, so previews and local runs use their own files
     const base = `${req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http')}://${req.headers.host}`;
@@ -102,7 +107,9 @@ async function og(req, res, q) {
     const flat = await img.flatten({ background: '#ffffff' }).png().toBuffer();
     // Light sharpening offsets resampling softness; 4:4:4 keeps the frame's text and red rule crisp
     const out = await sharp(flat).sharpen({ sigma: 0.6 }).composite([{ input: frame }]).jpeg({ quality: 90, chromaSubsampling: '4:4:4', mozjpeg: true }).toBuffer();
-    return send(res, 200, out, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800' });
+    if (cards.size >= 40) cards.delete(cards.keys().next().value);
+    cards.set(cardKey, out);
+    return send(res, 200, out, cardHead);
   } catch (err) {
     console.error('[og]', err.message);
     res.setHeader('Location', fallback);
@@ -128,6 +135,8 @@ module.exports = async (req, res) => {
   const q = getQuery(req);
   const fn = ROUTES[routeOf(req, q)];
   if (!fn) return send(res, 404, { success: false, message: 'Not found.' });
+  // robots.txt and the sitemap stay open to everyone: they are written for machines
+  if (!['robots', 'sitemap', 'llms', 'indexnow-key'].includes(routeOf(req, q)) && refuse(req, res, 'public', 120)) return undefined;
   try {
     return await fn(req, res, q);
   } catch (err) {
