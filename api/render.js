@@ -14,7 +14,7 @@ const { isOfferedForRent } = require('./_lib/shop');
 const { refuse } = require('./_lib/guard');
 const { stripOffer } = require('./_lib/offers');
 
-const CACHE = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=86400' };
+const CACHE = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=600' }; // prices and rent are on the page
 
 async function copyOverrides() {
   if (!hasDb()) return new Map();

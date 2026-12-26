@@ -50,7 +50,7 @@
       { key: 'buyer', label: 'Customer', sort: true, html: (o) => person(o.buyer_name, o.buyer_phone) },
       { key: 'status', label: 'Status', html: (o) => `${orderBadge(o.status, o.review)}${NOT_PAID(o) ? '<small>not paid yet</small>' : ''}` },
       { key: 'placed', label: 'Placed', sort: true, first: 'desc', cls: 'dt-when', html: (o) => { const [date, time] = day(o.created_at).split(/, (?=\d+:)/); return `${h(date)}<small>${h(time)}</small>`; } },
-      { key: 'invoice', label: 'Invoice', cls: 'small dt-extra', html: (o) => (o.invoice_number ? h(o.invoice_number) : '<span class="muted">none</span>') },
+      { key: 'invoice', label: 'Invoice', cls: 'small dt-extra dt-when', html: (o) => (o.invoice_number ? h(o.invoice_number) : '<span class="muted">none</span>') },
       { key: 'total', label: 'Total', num: true, sort: true, first: 'desc', html: (o) => (o.price_open ? '<span class="muted">price needed</span>' : h(rs(o.total_paise + Number(o.rental_paise || 0)))) },
       { key: 'do', cls: 'actions', html: (o) => `${o.review ? `<a class="btn btn-sm" href="#order/${encodeURIComponent(o.id)}">Review</a>` : ''}${reach(o.buyer_name, o.buyer_phone, `about your order ${o.id}`)}` },
     ],

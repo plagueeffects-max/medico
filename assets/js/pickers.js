@@ -34,7 +34,7 @@
     const { offsetWidth: w, scrollHeight: tall } = pop;
     const below = innerHeight - r.bottom - 14;
     const up = below < Math.min(tall, 260) && r.top > below;
-    pop.style.maxHeight = `${Math.min(pop.classList.contains('pick-list') ? 320 : 600, Math.max(140, up ? r.top - 14 : below))}px`;
+    pop.style.maxHeight = `${Math.min(pop.classList.contains('pick-list') ? 312 : 600, Math.max(140, up ? r.top - 14 : below))}px`;
     pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
     pop.style.top = up ? `${Math.max(8, r.top - pop.offsetHeight - 6)}px` : `${r.bottom + 6}px`;
     pop.style.transformOrigin = up ? 'bottom' : 'top';
@@ -119,7 +119,8 @@
       });
       list.append(...rows);
       show(host, field, list);
-      mark(at);
+      mark(at, false);
+      list.scrollTop = rows[at].offsetTop - (list.clientHeight - rows[at].offsetHeight) / 2; // a long list opens on its chosen row
       list.focus({ preventScroll: true });
     };
     onHost(host, field, start);
