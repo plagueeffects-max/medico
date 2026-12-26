@@ -225,18 +225,21 @@
 
   /* ---------------- Shell, routing ---------------- */
   const NAV = [
-    ['overview', 'Overview'], ['inquiries', 'Enquiries'], ['articles', 'Articles'], ['writer', 'AI writer'],
-    ['products', 'Products'], ['orders', 'Orders'], ['rentals', 'Rentals'], ['stock', 'Stock'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'], ['shopsettings', 'Shop settings'],
-    ['media', 'Pictures'], ['copy', 'Site text'], ['settings', 'Settings'],
+    ['overview', 'Overview'],
+    ['orders', 'Orders', 1], ['rentals', 'Rentals'], ['inquiries', 'Enquiries'],
+    ['products', 'Products', 1], ['stock', 'Stock'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'],
+    ['articles', 'Articles', 1], ['writer', 'AI writer'], ['media', 'Pictures'], ['copy', 'Site text'],
+    ['shopsettings', 'Shop settings', 1], ['settings', 'Settings'],
   ];
-  const TABBAR = ['overview', 'inquiries', 'articles', 'products'];
+  const TABBAR = ['overview', 'orders', 'rentals', 'products'];
   const views = {};
   let leaveGuard = null; // returns true if it is OK to leave the current view
-  const state = { newInquiries: 0, me: null };
+  const state = { counts: {}, me: null };
 
+  const setCounts = (d) => { state.counts = { inquiries: d.inquiries_new, orders: d.orders_new, rentals: d.rentals_new }; };
   function renderNav(active) {
-    const count = (id) => (id === 'inquiries' && state.newInquiries ? `<span class="count" aria-label="${state.newInquiries} new">${state.newInquiries}</span>` : '');
-    $('#nav').innerHTML = NAV.map(([id, label]) => `<a href="#${id}" data-nav="${id}"${id === active ? ' aria-current="page"' : ''}>${icon(id)}<span>${label}</span>${count(id)}</a>`).join('');
+    const count = (id) => (state.counts[id] ? `<span class="count" aria-label="${state.counts[id]} new">${state.counts[id]}</span>` : '');
+    $('#nav').innerHTML = NAV.map(([id, label, group]) => `<a href="#${id}" data-nav="${id}"${group ? ' class="is-group"' : ''}${id === active ? ' aria-current="page"' : ''}>${icon(id)}<span>${label}</span>${count(id)}</a>`).join('');
     const inBar = TABBAR.includes(active);
     $('#tabbar').innerHTML = TABBAR.map((id) => `<a href="#${id}"${id === active ? ' aria-current="page"' : ''}>${icon(id)}<span>${NAV.find((n) => n[0] === id)[1]}</span>${count(id)}</a>`).join('')
       + `<button type="button" data-more${inBar ? '' : ' aria-current="page"'}>${icon('more')}<span>More</span></button>`;
@@ -404,10 +407,9 @@
 
   /* ---------------- Charts ---------------- */
   const CHARTS = [
-    { metric: 'sales', title: 'Shop sales', money: true, none: 'No sales', href: '#orders' },
-    { metric: 'orders', title: 'Paid orders', one: 'order', many: 'orders', none: 'No orders', href: '#orders' },
-    { metric: 'rentals', title: 'Rental requests', one: 'request', many: 'requests', none: 'No rental requests', href: '#rentals' },
-    { metric: 'enquiries', title: 'Enquiries', one: 'enquiry', many: 'enquiries', none: 'No enquiries', href: '#inquiries/all' },
+    { metric: 'sales', title: 'Sales', money: true, none: 'No sales', href: '#orders', tone: 'green' },
+    { metric: 'orders', title: 'Orders', tone: 'blue', one: 'order', many: 'orders', none: 'No orders', href: '#orders' },
+    { metric: 'rentals', title: 'Rentals', tone: 'amber', one: 'request', many: 'requests', none: 'No rental requests', href: '#rentals' },
   ];
   const PERIODS = { day: 'Day', week: 'Week', month: 'Month' };
   const utc = (s) => new Date(`${s.slice(0, 10)}T00:00:00Z`);
@@ -436,8 +438,9 @@
       <div class="chart-sum" aria-live="polite"><strong data-total>&nbsp;</strong><span data-prev></span></div>
       <div class="chart-plot" data-plot tabindex="0" role="group" aria-label="${h(c.title)} chart. Use the left and right arrow keys to read each bar."></div>
       <div class="chart-foot">
-        <button class="btn btn-sm btn-icon" data-step="-1" aria-label="Earlier">${icon('chevronLeft')}</button><span data-range></span><button class="btn btn-sm btn-icon" data-step="1" aria-label="Later">${icon('chevronRight')}</button>
-        <label class="chart-date"><span>Go to</span><input class="input" type="date" data-date min="2000-01-01" max="${todayIst()}"></label>
+        <button class="btn btn-sm btn-icon" data-step="-1" aria-label="Earlier">${icon('chevronLeft')}</button>
+        <label class="chart-date"><span data-range>&nbsp;</span><input type="date" data-date min="2000-01-01" max="${todayIst()}" aria-label="${h(c.title)}: go to a date"></label>
+        <button class="btn btn-sm btn-icon" data-step="1" aria-label="Later">${icon('chevronRight')}</button>
       </div>`;
     const plot = $('[data-plot]', box);
     const barName = (p) => (data.period === 'day' ? `${hourText(+p.at.slice(11, 13))} to ${hourText((+p.at.slice(11, 13) + 1) % 24)}` : dateText(p.at, { weekday: 'short', day: 'numeric', month: 'short' }));
@@ -450,15 +453,15 @@
       const top = niceMax(Math.max(...data.points.map((p) => p.n)));
       const mark = (n) => (c.money ? rupeesShort(n) : n);
       const word = PERIODS[data.period].toLowerCase();
-      $('[data-total]', box).textContent = c.money ? rupees(data.total) : data.total;
-      $('[data-prev]', box).textContent = `${data.current ? 'so far. ' : ''}${data.period === 'day' ? 'Day' : `${PERIODS[data.period]}`} before: ${c.money ? rupees(data.previous) : data.previous}`;
+      box.classList.toggle('is-empty', !data.total);
+      $('[data-total]', box).textContent = !data.total ? `${c.none} ${data.current ? `this ${word}` : `in this ${word}`}` : c.money ? rupees(data.total) : data.total;
+      $('[data-prev]', box).textContent = data.total || data.previous ? `${PERIODS[data.period]} before: ${c.money ? rupees(data.previous) : data.previous}` : '';
       $('[data-range]', box).textContent = rangeText(data);
       $('[data-step="1"]', box).disabled = data.current;
       $('[data-date]', box).value = date;
       const n = data.points.length;
-      plot.innerHTML = `<div class="chart-grid" aria-hidden="true">${data.total ? `<span style="bottom:100%">${mark(top)}</span><span style="bottom:50%">${mark(top / 2)}</span>` : ''}<span style="bottom:0">0</span></div>
-        <div class="chart-bars" aria-hidden="true">${data.points.map((p, i) => `<div class="chart-col${i < n * 0.2 ? ' is-start' : i >= n * 0.8 ? ' is-end' : ''}"><i style="height:${p.n > 0 ? Math.max(1.5, (p.n / top) * 100).toFixed(2) : 0}%"></i>${p.ahead ? '' : `<span class="chart-tip" style="bottom:calc(${((p.n / top) * 100).toFixed(2)}% + 8px)"><b>${h(show(p.n))}</b>${h(barName(p))}</span>`}</div>`).join('')}
-          ${data.total ? '' : `<p class="chart-none">${h(c.none)} ${data.current ? `this ${word}` : `in this ${word}`}</p>`}</div>
+      plot.innerHTML = `<div class="chart-grid" aria-hidden="true"><span style="bottom:100%">${mark(top)}</span><span style="bottom:50%">${mark(top / 2)}</span><span style="bottom:0">0</span></div>
+        <div class="chart-bars" aria-hidden="true">${data.points.map((p, i) => `<div class="chart-col${i < n * 0.2 ? ' is-start' : i >= n * 0.8 ? ' is-end' : ''}"><i style="height:${p.n > 0 ? Math.max(1.5, (p.n / top) * 100).toFixed(2) : 0}%"></i>${p.ahead ? '' : `<span class="chart-tip" style="bottom:calc(${((p.n / top) * 100).toFixed(2)}% + 8px)"><b>${h(show(p.n))}</b>${h(barName(p))}</span>`}</div>`).join('')}</div>
         <div class="chart-axis" aria-hidden="true">${data.points.map((p, i) => `<span>${h(axisName(p, i))}</span>`).join('')}</div>
         <table class="visually-hidden"><caption>${h(c.title)}, ${h(rangeText(data))}</caption><tbody>${data.points.filter((p) => !p.ahead).map((p) => `<tr><th scope="row">${h(barName(p))}</th><td>${h(show(p.n))}</td></tr>`).join('')}</tbody></table>`;
     }
@@ -471,7 +474,8 @@
         data = r.data; draw();
       } catch (err) {
         if (mine !== seq || !box.isConnected) return;
-        plot.innerHTML = `<div class="chart-none"><p>${h(friendly(err.message))}</p><button class="btn btn-sm" data-again>Try again</button></div>`;
+        box.classList.remove('is-empty');
+        plot.innerHTML = `<div class="chart-fail"><span>${h(friendly(err.message))}</span><button class="btn btn-sm" data-again>Try again</button></div>`;
         $('[data-again]', plot).onclick = load;
       }
       box.removeAttribute('aria-busy');
@@ -483,6 +487,8 @@
       date = next > todayIst() ? todayIst() : next;
       load();
     }; });
+    // Chrome opens the calendar only from its own icon, so open it from the whole range
+    $('[data-date]', box).onclick = (e) => { try { e.target.showPicker(); } catch { /* typing still works */ } };
     $('[data-date]', box).onchange = (e) => { if (e.target.value && e.target.validity.valid) { date = e.target.value; load(); } };
     // Arrow keys read the bars one by one, like moving the mouse over them
     plot.onkeydown = (e) => {
@@ -501,11 +507,11 @@
   /* ---------------- Overview ---------------- */
   views.overview = async (el) => {
     setHeader('Overview', `<a class="btn btn-primary" href="#writer">${icon('writer')}<span class="desktop-only">Write with AI</span></a>`);
-    el.innerHTML = `<div class="todo-grid">${'<div class="todo-card"><div class="skel" style="width:50%;height:20px"></div><div class="skel" style="width:80%;margin-top:12px"></div><div class="skel" style="width:40%;height:36px;margin-top:16px"></div></div>'.repeat(2)}</div><div class="chart-grid-2">${'<div class="card chart-card"><div class="skel" style="width:40%"></div><div class="skel" style="height:200px;margin-top:16px"></div></div>'.repeat(4)}</div>`;
+    el.innerHTML = '<div class="skel" style="width:200px;height:24px"></div><div class="skel" style="height:52px;margin:20px 0 28px"></div><div class="skel" style="height:110px"></div>';
 
     const { data: d } = await api('GET', 'overview');
     if (!el.isConnected) return;
-    state.newInquiries = d.inquiries_new;
+    setCounts(d);
     renderNav('overview');
     const waiting = d.posts_waiting ?? d.review.length;
     const hour = Number(new Date().toLocaleString('en-IN', { hour: 'numeric', hour12: false, timeZone: 'Asia/Kolkata' }));
@@ -513,74 +519,21 @@
     const hidden = (k) => { try { return sessionStorage.getItem(`medico_dismiss_${k}`) === '1'; } catch { return false; } };
 
     const todos = [];
-    if (d.inquiries_new) todos.push({ icon: 'inquiries', title: `${plural(d.inquiries_new, 'new enquiry', 'new enquiries')}`, text: 'People asked about your products or services. Call or WhatsApp them back.', href: '#inquiries', btn: 'Open enquiries' });
-    if (d.orders_to_pack) todos.push({ icon: 'orders', title: `${plural(d.orders_to_pack, 'order')} to pack`, text: 'Paid and waiting to be packed and shipped.', href: '#orders', btn: 'Open orders' });
-    if (d.rentals_new) todos.push({ icon: 'rentals', title: `${plural(d.rentals_new, 'rental request')} to confirm`, text: 'Call the customer, agree the dates, then confirm the booking.', href: '#rentals', btn: 'Open rentals' });
-    if (waiting) todos.push({ icon: 'articles', title: `${plural(waiting, 'article')} waiting for you`, text: 'Read the draft, fix anything highlighted in yellow, then publish.', href: '#articles/review', btn: 'Review now' });
+    if (d.orders_new) todos.push({ icon: 'orders', tone: 'amber', title: `${plural(d.orders_new, 'order')} to confirm`, text: 'Call the customer, agree price and delivery, then confirm.', href: '#orders' });
+    if (d.rentals_new) todos.push({ icon: 'rentals', tone: 'amber', title: `${plural(d.rentals_new, 'rental')} to confirm`, text: 'Call the customer, agree the dates, then confirm.', href: '#rentals' });
+    if (d.orders_to_pack) todos.push({ icon: 'orders', tone: 'blue', title: `${plural(d.orders_to_pack, 'order')} to pack`, text: 'Confirmed or paid, ready to pack and send.', href: '#orders' });
+    if (d.inquiries_new) todos.push({ icon: 'inquiries', tone: 'red', title: plural(d.inquiries_new, 'new enquiry', 'new enquiries'), text: 'Call or WhatsApp them back.', href: '#inquiries' });
+    if (waiting) todos.push({ icon: 'articles', tone: 'blue', title: `${plural(waiting, 'article')} to review`, text: 'Read the draft, then publish.', href: '#articles/review' });
 
     el.innerHTML = `
-      <div class="page-intro"><h2>${greet}</h2><p>${todos.length ? 'Here is what needs your attention.' : 'Nothing needs you right now. Your website is up to date.'}</p></div>
-      <div class="todo-grid">
-        ${todos.map((t) => `<a class="todo-card is-action" href="${t.href}"><div class="todo-icon">${icon(t.icon)}</div><div class="todo-body"><strong>${h(t.title)}</strong><span>${h(t.text)}</span></div><span class="btn btn-primary">${h(t.btn)}${icon('arrowRight')}</span></a>`).join('')}
-        ${todos.length ? '' : `<div class="todo-card"><div class="todo-icon">${icon('checkCircle')}</div><div class="todo-body"><strong>You are all caught up</strong><span>No new enquiries and no articles waiting. A good time to write something new.</span></div><a class="btn btn-primary" href="#writer">${icon('writer')}Write an article</a></div>`}
+      <div class="page-intro"><h2>${greet}</h2><p>${todos.length ? 'Waiting for you' : 'Nothing is waiting for you.'}</p></div>
+      ${todos.length ? `<ul class="todo-list">${todos.map((t) => `<li><a class="tone-${t.tone}" href="${t.href}">${icon(t.icon)}<div><strong>${h(t.title)}</strong> <span>${h(t.text)}</span></div>${icon('chevronRight')}</a></li>`).join('')}</ul>` : ''}
+      <div class="chart-row">${CHARTS.map((c) => `<section class="card chart-card is-empty tone-${c.tone}" data-chart="${c.metric}"></section>`).join('')}</div>
+      <div class="facts">
+        <a href="#products"><strong>${d.products_live}</strong><span>${d.products_total - d.products_live ? `products shown, ${d.products_total - d.products_live} hidden` : 'products shown'}</span></a>
+        <a href="#articles/live"><strong>${d.posts_live}</strong><span>articles live${d.posts_month ? `, ${d.posts_month} this month` : ''}</span></a>
+        <a href="#media"><strong>${d.pictures}</strong><span>pictures, ${bytes(d.picture_bytes)}</span></a>
       </div>
-
-      <h3 class="section-title">Activity</h3>
-      <div class="chart-grid-2">${CHARTS.map((c) => `<section class="card chart-card" data-chart="${c.metric}"></section>`).join('')}</div>
-
-      <h3 class="section-title">Website</h3>
-      <div class="kpi-grid kpi-grid-3">
-        <a class="kpi-card" href="#articles/live">
-          <span class="kpi-title">Articles on the website</span>
-          <div class="kpi-val" data-counter="${d.posts_live}">${d.posts_live}</div>
-          <span class="kpi-sub">${d.posts_month ? `${d.posts_month} new in the last 30 days` : 'None new in the last 30 days'}</span>
-        </a>
-        <a class="kpi-card" href="#products">
-          <span class="kpi-title">Products shown</span>
-          <div class="kpi-val"><span data-counter="${d.products_live}">${d.products_live}</span><small> of ${d.products_total}</small></div>
-          <span class="kpi-sub">${d.products_total - d.products_live ? `${d.products_total - d.products_live} hidden from visitors` : 'All products are visible'}</span>
-        </a>
-        <a class="kpi-card" href="#media">
-          <span class="kpi-title">Pictures</span>
-          <div class="kpi-val" data-counter="${d.pictures}">${d.pictures}</div>
-          <span class="kpi-sub">${bytes(d.picture_bytes)} in total</span>
-        </a>
-      </div>
-
-      <div class="cols">
-        <section class="card queue-card">
-          <div class="card-head"><h2>Waiting for review</h2><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#articles/review">See all</a></div>
-          ${d.review.length ? `<ul class="queue-list">${d.review.map((p) => `
-            <li class="queue-item">
-              <div class="queue-main"><a href="#article/${encodeURIComponent(p.id)}" class="queue-title">${h(p.title)}</a>
-                <div class="queue-sub">${statusBadge({ ...p, status: p.status })}<span class="muted small">${p.ai_generated ? 'Written by AI · ' : ''}${h(ago(p.created_at))}</span></div></div>
-              <a class="btn btn-sm" href="#article/${encodeURIComponent(p.id)}">Review</a>
-            </li>`).join('')}</ul>`
-            : emptyState('checkCircle', 'Nothing to review', 'New drafts from you or the AI writer will appear here.', `<a class="btn btn-sm" href="#writer">${icon('writer')}Write with AI</a>`)}
-        </section>
-        <section class="card queue-card">
-          <div class="card-head"><h2>Latest enquiries</h2><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#inquiries/all">See all</a></div>
-          ${d.inquiries.length ? `<ul class="queue-list">${d.inquiries.map((i) => `
-            <li class="queue-item">
-              <div class="queue-main"><strong class="queue-title">${h(i.name)}</strong>
-                <div class="queue-sub">${i.status === 'new' ? '<span class="chip chip-solid">New</span>' : `<span class="chip">${i.status === 'handled' ? 'Handled' : 'Archived'}</span>`}<span class="muted small truncate">${h(i.interest || 'General enquiry')} · ${h(ago(i.created_at))}</span></div></div>
-              <div class="row-tight">
-                ${i.phone ? `<a class="btn btn-sm btn-icon" href="tel:${h(i.phone)}" aria-label="Call ${h(i.name)}">${icon('phone')}</a>` : ''}
-                ${waLink(i.phone, i.name) ? `<a class="btn btn-sm btn-icon" href="${h(waLink(i.phone, i.name))}" target="_blank" rel="noopener" aria-label="WhatsApp ${h(i.name)}">${icon('whatsapp')}</a>` : ''}
-              </div>
-            </li>`).join('')}</ul>`
-            : emptyState('inquiries', 'No enquiries yet', 'When someone fills in the form on your website, it shows up here.')}
-        </section>
-      </div>
-
-      <h3 class="section-title">Quick actions</h3>
-      <div class="quick-grid">
-        <a class="quick-card" href="#writer">${icon('writer')}<span>Write an article with AI</span></a>
-        <a class="quick-card" href="#product/new">${icon('products')}<span>Add a product</span></a>
-        <a class="quick-card" href="#media">${icon('upload')}<span>Upload pictures</span></a>
-        <a class="quick-card" href="#copy">${icon('copy')}<span>Change website text</span></a>
-      </div>
-
       ${!d.ai && !hidden('ai') ? `<div class="notice" data-banner="ai">${icon('info')}<span><strong>The AI writer is not switched on.</strong> Ask your web developer to add the AI key. Everything else works normally.</span><button type="button" class="btn btn-ghost btn-icon btn-sm" data-dismiss="ai" aria-label="Hide this message">${icon('x')}</button></div>` : ''}
     `;    CHARTS.forEach((c) => mountChart($(`[data-chart="${c.metric}"]`, el), c));
 
@@ -662,7 +615,7 @@
           if (filter !== 'all' && filter !== act) data.splice(data.indexOf(item), 1);
           draw();
           await api('PATCH', 'inquiries', { id, status: act });
-          state.newInquiries = Math.max(0, state.newInquiries + (act === 'new' ? 1 : prev === 'new' ? -1 : 0));
+          state.counts.inquiries = Math.max(0, (state.counts.inquiries || 0) + (act === 'new' ? 1 : prev === 'new' ? -1 : 0));
           renderNav('inquiries');
           toast(act === 'handled' ? 'Marked as handled' : act === 'new' ? 'Moved back to new' : 'Archived', {
             action: 'Undo', onAction: async () => { try { await api('PATCH', 'inquiries', { id, status: prev }); route(); } catch (err) { toastError(err); } },
@@ -957,7 +910,9 @@
 
   (async () => {
     try { state.me = (await api('GET', 'me')).data; } catch { return; }
-    api('GET', 'overview').then((r) => { state.newInquiries = r.data.inquiries_new; const cur = location.hash.replace('#', '').split('/')[0] || 'overview'; renderNav({ article: 'articles', product: 'products', order: 'orders' }[cur] || cur); }).catch(() => {});
+    const refreshCounts = () => api('GET', 'overview').then((r) => { setCounts(r.data); const cur = location.hash.replace('#', '').split('/')[0] || 'overview'; renderNav({ article: 'articles', product: 'products', order: 'orders' }[cur] || cur); }).catch(() => {});
+    refreshCounts();
+    window.addEventListener('medico:counts', refreshCounts);
     // admin-content.js registers its views synchronously after this file, so route on the next tick
     setTimeout(route, 0);
   })();
