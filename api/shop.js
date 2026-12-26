@@ -45,7 +45,7 @@ module.exports = async (req, res) => {
       // Configuration and Razorpay errors stay in the log; the buyer gets a plain message
       message: err.code === 'payments_unavailable' || status === 502 ? 'Payments are not available right now. Please try again shortly, or call us.'
         : err.status ? err.message : 'Something went wrong. Please try again.',
-      code: err.code || (err.status ? 'error' : 'server_error'),
+      code: err.status ? err.code || 'error' : 'server_error',
       ...(err.extra || {}),
     }, NO_STORE);
   }
