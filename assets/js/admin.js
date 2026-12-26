@@ -403,7 +403,7 @@
 
   /* ---------------- Charts ---------------- */
   const CHARTS = [
-    { metric: 'sales', title: 'Shop sales', money: true, none: 'No sales', note: 'Paid online, refunds taken off', href: '#orders' },
+    { metric: 'sales', title: 'Shop sales', money: true, none: 'No sales', href: '#orders' },
     { metric: 'orders', title: 'Paid orders', one: 'order', many: 'orders', none: 'No orders', href: '#orders' },
     { metric: 'rentals', title: 'Rental requests', one: 'request', many: 'requests', none: 'No rental requests', href: '#rentals' },
     { metric: 'enquiries', title: 'Enquiries', one: 'enquiry', many: 'enquiries', none: 'No enquiries', href: '#inquiries/all' },

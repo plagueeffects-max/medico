@@ -650,6 +650,8 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     await db.query(`UPDATE medico_orders SET paid_at = '2026-03-09T18:00:00Z', total_paise = 100000 WHERE id = $1`, [o.id]);
     await db.query(`UPDATE medico_orders SET paid_at = '2026-03-09T19:00:00Z', total_paise = 50000 WHERE id = $1`, [r.id]);
     await db.query(`UPDATE medico_payments SET refunded_paise = 20000 WHERE order_id = $1`, [r.id]);
+    const owed = await paidOrder('o-1');
+    await db.query(`UPDATE medico_orders SET paid_at = '2026-03-09T18:00:00Z', status = 'refund_due' WHERE id = $1`, [owed.id]);
     const week = await okData(call('GET', 'stats', undefined, { qs: '?metric=sales&period=week&date=2026-03-11' }));
     assert.deepStrictEqual([week.from, week.last, week.total, week.points.length, week.current], ['2026-03-09', '2026-03-15', 1300, 7, false]);
     assert.deepStrictEqual(week.points.slice(0, 2).map((p) => p.n), [1000, 300]);

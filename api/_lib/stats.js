@@ -2,8 +2,9 @@
 const { query } = require('./db');
 
 const fail = (message) => Object.assign(new Error(message), { status: 400, code: 'bad_stats' });
-const PAID = `paid_at IS NOT NULL AND status NOT IN ('cancelled','expired')`;
-// Each source gives a moment (at) and what it adds (v). "Shop sales" is money kept: refunds are taken off the day of the sale.
+const PAID = `paid_at IS NOT NULL AND status NOT IN ('cancelled','expired','refund_due','refunded')`;
+// Each source gives a moment (at) and what it adds (v). Sales is money kept: a part refund is taken off the day of the sale,
+// and an order that is refunded, or owed a refund, does not count at all.
 const SOURCES = {
   sales: `SELECT o.paid_at AS at, (o.total_paise - COALESCE((SELECT sum(p.refunded_paise) FROM medico_payments p WHERE p.order_id = o.id), 0)) / 100.0 AS v FROM medico_orders o WHERE ${PAID}`,
   orders: `SELECT paid_at AS at, 1 AS v FROM medico_orders WHERE ${PAID}`,
