@@ -4,16 +4,16 @@
 // While a payment is still being confirmed the page checks again by itself and never asks to pay twice.
 (() => {
   const STATUS = {
-    placed: { pill: 'Order placed', tone: 'ok', text: 'We have your order. We will call you to confirm it.', sub: 'You have not paid anything. On the call we confirm the price, delivery and how to pay.' },
-    confirmed: { pill: 'Confirmed', tone: 'ok', text: 'Your order is confirmed.', sub: 'We are getting it ready. We will call you if we need anything.' },
+    placed: { pill: 'Waiting for approval', tone: 'warn', text: 'We have your order and are checking it.', sub: 'We call you to agree the price, delivery and how to pay. You have not paid anything.' },
+    confirmed: { pill: 'Approved', tone: 'ok', text: 'Your order is approved.', sub: 'We are getting it ready. We will call you if we need anything.' },
     pending_payment: { pill: 'Awaiting payment', tone: 'warn' },
-    paid: { pill: 'Paid', tone: 'ok', text: 'Payment received. Thank you.', sub: 'We have your order and will pack it soon. We will call you if we need anything.' },
+    paid: { pill: 'Paid', tone: 'ok', text: 'Payment received. Thank you.', sub: 'We are checking your order and will pack it soon. We will call you if we need anything.' },
     packed: { pill: 'Packed', tone: 'ok', text: 'Your order is packed.', sub: 'It will be handed to the courier shortly.' },
     shipped: { pill: 'Shipped', tone: 'ok', text: 'Your order is on its way.', sub: '' },
     delivered: { pill: 'Delivered', tone: 'ok', text: 'Your order was delivered.', sub: 'If anything is wrong, call us and quote the order number.' },
     cancelled: { pill: 'Cancelled', tone: 'ink', text: 'This order was cancelled.', sub: 'If you paid for it, call us and quote the order number.' },
     expired: { pill: 'Expired', tone: 'ink', text: 'The payment window ended and the items were released.', sub: 'If money was taken from your account, call us and quote the order number.' },
-    refund_due: { pill: 'Refund due', tone: 'warn', text: 'We could not keep your items in stock after your payment.', sub: 'A refund is being arranged. Call us and quote the order number if you want an update.' },
+    refund_due: { pill: 'Refund due', tone: 'warn', text: 'We could not complete this order.', sub: 'Your money is being sent back to you. Call us and quote the order number if you want an update.' },
     refunded: { pill: 'Refunded', tone: 'ink', text: 'This order was refunded.', sub: 'Your bank usually shows the refund within a few working days.' },
   };
   const FAST = 3000;
@@ -54,6 +54,17 @@
       dl.append(h('div', {}, h('dt', {}, label), h('dd', {}, value)));
     }
 
+    /** Where the order is on its way. Rentals are collected, so their order ends at the approval. */
+    function paintSteps(o, status) {
+      const STEPS = o.items.length ? ['Ordered', 'Approved', 'Packed', 'Shipped', 'Delivered'] : ['Ordered', 'Approved'];
+      const at = { placed: 0, paid: o.approved || o.toConfirm ? 1 : 0, confirmed: 1, packed: 2, shipped: 3, delivered: 4 }[status];
+      const list = $('order-steps');
+      list.hidden = at === undefined;
+      C.empty(list);
+      if (at === undefined) return;
+      list.append(...STEPS.map((label, i) => h('li', { class: i <= at ? 'is-done' : '', ...(i === at ? { 'aria-current': 'step' } : {}) }, label)));
+    }
+
     function render(o) {
       $('order-loading').hidden = true;
       $('order-error').hidden = true;
@@ -63,7 +74,7 @@
 
       // An order of rentals only has no parcel to follow: its rentals say where it stands
       const rents = o.items.length ? [] : o.rentals.map((r) => r.status);
-      const status = o.status !== 'placed' || !rents.length || rents.includes('requested') ? o.status : rents.every((r) => r === 'cancelled') ? 'cancelled' : 'confirmed';
+      const status = !rents.length || !['placed', 'confirmed'].includes(o.status) ? o.status : rents.includes('requested') ? 'placed' : rents.every((r) => r === 'cancelled') ? 'cancelled' : 'confirmed';
       const st = STATUS[status] || { pill: status, tone: 'ink', text: '', sub: '' };
       const pill = $('order-pill');
       pill.className = `pill pill-${st.tone}`;
@@ -83,8 +94,10 @@
       } else if (o.status === 'shipped') {
         sub = [o.courier ? `Courier: ${o.courier}.` : '', o.trackingNumber ? `Tracking number: ${o.trackingNumber}.` : ''].filter(Boolean).join(' ');
       }
+      if (o.declineReason) sub = `Reason: ${o.declineReason}. ${sub}`;
       $('order-state-text').textContent = text;
       $('order-state-sub').textContent = sub;
+      paintSteps(o, status);
 
       const state = $('order-state');
       state.querySelectorAll('.order-refresh').forEach((b) => b.remove());

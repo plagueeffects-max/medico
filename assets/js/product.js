@@ -40,11 +40,14 @@
   if (Number(p.price) > 0) {
     $('pd-price-wrap').hidden = false;
     $('pd-price').textContent = `₹${Number(p.price).toLocaleString('en-IN')}`;
+    if (p.gstRate !== undefined) $('pd-price-note').prepend('Price includes GST. '); // only said when the rate is on record
   } else if (p.orderable) {
     $('pd-price-wrap').hidden = false;
     $('pd-price').textContent = 'Price on request';
     $('pd-price-note').textContent = 'Order it and we call you with the price first. You pay nothing now.';
   }
+
+  if (p.fewLeft) $('pd-few').hidden = false;
 
   // Buy, rent or ask. Only the server decides what can be ordered or rented (p.orderable, p.rentable).
   const cart = window.MedicoCart;

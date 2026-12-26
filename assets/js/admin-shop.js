@@ -15,13 +15,15 @@
   const rupees = (v) => (v === null || v === undefined || v === '' ? '' : rs(Math.round(Number(v) * 100)));
   const day = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '');
   const dayOnly = (s) => (s ? new Date(`${s}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
-  const ORDER_LABEL = { placed: 'To confirm', confirmed: 'Confirmed', pending_payment: 'Waiting for payment', paid: 'Paid', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled', expired: 'Expired', refund_due: 'Refund due', refunded: 'Refunded' };
+  const ORDER_LABEL = { placed: 'Needs approval', confirmed: 'Approved', pending_payment: 'Waiting for payment', paid: 'Paid', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled', expired: 'Expired', refund_due: 'Refund due', refunded: 'Refunded' };
   const ORDER_TONE = { placed: 'badge-amber', confirmed: 'badge-blue', paid: 'badge-blue', packed: 'badge-purple', shipped: 'badge-amber', delivered: 'badge-emerald', refund_due: 'badge-accent', refunded: 'badge-soft', cancelled: 'badge-ghost', expired: 'badge-ghost', pending_payment: 'badge-ghost' };
   const RENT_LABEL = { requested: 'Requested', confirmed: 'Confirmed', out: 'Out with customer', returned: 'Returned', cancelled: 'Cancelled' };
   const RENT_TONE = { requested: 'badge-amber', confirmed: 'badge-blue', out: 'badge-purple', returned: 'badge-emerald', cancelled: 'badge-ghost' };
   const NEEDS = { no_price: 'No price', no_stock: 'No stock', missing_gst: 'No GST rate', missing_origin: 'No country of origin', reused_sku: 'Reused SKU', duplicate_name: 'Duplicate name' };
   const badge = (label, tone) => `<span class="badge ${tone || ''}">${h(label)}</span>`;
-  const orderBadge = (s) => badge(ORDER_LABEL[s] || s, ORDER_TONE[s]);
+  const orderBadge = (s, review) => (review ? badge('Needs approval', 'badge-amber') : badge(ORDER_LABEL[s] || s, ORDER_TONE[s]));
+  /** What the customer owes for the rentals in an order: rent less discount, and the deposit that goes back to them. */
+  const rentDue = (r) => r.rent_paise - (r.discount_paise || 0) + (r.deposit_paise || 0);
   const rentBadge = (s) => badge(RENT_LABEL[s] || s, RENT_TONE[s]);
   const empty = (text) => `<div class="empty"><h3>${h(text)}</h3></div>`;
 
@@ -35,33 +37,38 @@
     orderRows(orders) {
       if (!orders.length) return empty('No orders match');
       return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Order</th><th>Buyer</th><th>Status</th><th class="num">Total</th><th>Placed</th><th>Invoice</th></tr></thead><tbody>${orders.map((o) => `
-        <tr class="is-link" data-id="${h(o.id)}"><td class="title-cell"><a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${h(o.item_count)} ${o.item_count === 1 ? 'item' : 'items'}${o.rental_count ? `, ${h(o.rental_count)} ${o.rental_count === 1 ? 'rental' : 'rentals'}` : ''}</small></td>
-        <td data-label="Buyer">${h(o.buyer_name)}<small class="muted"> ${h(o.buyer_phone)}</small></td><td data-label="Status">${orderBadge(o.status)}</td><td class="num" data-label="Total">${o.price_open ? '<span class="muted">price needed</span>' : h(rs(o.total_paise))}${o.to_confirm && o.paid_at === null && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status) ? '<small class="muted">not paid yet</small>' : ''}</td><td class="small" data-label="Placed">${h(day(o.created_at))}</td><td class="small" data-label="Invoice">${h(o.invoice_number || 'none')}</td></tr>`).join('')}</tbody></table></div>`;
+        <tr class="is-link" data-id="${h(o.id)}"><td class="title-cell"><a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${[o.item_count ? `${o.item_count} ${o.item_count === 1 ? 'item' : 'items'}` : '', o.rental_count ? `${o.rental_count} ${o.rental_count === 1 ? 'rental' : 'rentals'}` : ''].filter(Boolean).join(', ')}</small></td>
+        <td data-label="Buyer">${h(o.buyer_name)}<small class="muted"> ${h(o.buyer_phone)}</small></td><td data-label="Status">${orderBadge(o.status, o.review)}</td><td class="num" data-label="Total">${o.price_open ? '<span class="muted">price needed</span>' : h(rs(o.total_paise + Number(o.rental_paise || 0)))}${o.to_confirm && o.paid_at === null && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status) ? '<small class="muted">not paid yet</small>' : ''}</td><td class="small" data-label="Placed">${h(day(o.created_at))}</td><td class="small" data-label="Invoice">${h(o.invoice_number || 'none')}</td></tr>`).join('')}</tbody></table></div>`;
     },
     orderDetail(d) {
       const o = d.order;
       const priceOpen = d.items.some((i) => i.unit_price_paise === null);
       const collect = o.to_confirm && !o.paid_at && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status);
-      const canCancel = o.to_confirm ? ['placed', 'confirmed', 'paid', 'packed', 'shipped'].includes(o.status) : o.status === 'pending_payment';
+      const canCancel = (o.to_confirm ? ['placed', 'confirmed', 'paid', 'packed', 'shipped'] : ['pending_payment', 'paid', 'packed']).includes(o.status);
+      const rentals = (d.rentals || []).filter((r) => r.status !== 'cancelled');
+      const owed = o.total_paise + rentals.reduce((n, r) => n + rentDue(r), 0);
+      const depositOpen = rentals.some((r) => r.deposit_paise === null);
       const addr = [o.address_line1, o.address_line2, `${o.city || ''} ${o.pincode || ''}`.trim(), o.state].filter(Boolean).map(h).join('<br>');
       return `
-      ${o.status === 'placed' ? `<section class="notice-banner is-amber"><div class="notice-banner-body"><strong>Call ${h(o.buyer_name)} on <a href="tel:${h(o.buyer_phone)}">${h(o.buyer_phone)}</a></strong><p>Agree the ${priceOpen ? 'price, ' : ''}delivery and how they pay. Nothing has been paid.</p></div><div class="notice-banner-actions"><button class="btn" data-act="cancel">Cancel order</button><button class="btn btn-primary" data-act="confirm">Confirm order</button></div></section>` : ''}
+      ${o.review ? `<section class="notice-banner is-amber"><div class="notice-banner-body"><strong>${o.status === 'paid' ? 'Paid online. Check it, then approve.' : `Call ${h(o.buyer_name)} on <a href="tel:${h(o.buyer_phone)}">${h(o.buyer_phone)}</a>`}</strong><p>${o.status === 'paid' ? 'Its units are already taken out of stock. If you decline, pay the money back in Razorpay.' : `Agree the ${priceOpen ? 'price, ' : ''}${depositOpen ? 'deposit, ' : ''}delivery and how they pay. Nothing has been paid. Counted items are held for this order.`}</p></div><div class="notice-banner-actions"><button class="btn" data-act="decline">Decline</button><button class="btn btn-primary" data-act="approve">Approve order</button></div></section>` : ''}
+      ${o.decline_reason ? `<div class="notice">${h(o.status === 'refund_due' ? 'Declined, refund due' : 'Declined')}: ${h(o.decline_reason)}</div>` : ''}
       ${d.alerts && d.alerts.length ? `<div class="notice-banner is-accent"><div class="notice-banner-body"><strong>Needs action</strong><ul class="list">${d.alerts.map((a) => `<li>${h(a)}</li>`).join('')}</ul></div>${d.unackedAlerts ? '<div class="notice-banner-actions"><button class="btn" data-act="ack">I have dealt with this</button></div>' : ''}</div>` : ''}
-      <div class="order-head"><h2>${h(o.id)}</h2>${orderBadge(o.status)}<span class="muted small">Placed ${h(day(o.created_at))}</span></div>
+      <div class="order-head"><h2>${h(o.id)}</h2>${orderBadge(o.status, o.review)}<span class="muted small">Placed ${h(day(o.created_at))}</span></div>
       <div class="order-grid"><div>
-      <div class="card"><div class="card-head"><h3>Items</h3></div><div class="card-body"><table class="table"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead><tbody>
+      ${d.items.length ? `<div class="card"><div class="card-head"><h3>Items</h3></div><div class="card-body"><table class="table"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead><tbody>
         ${d.items.map((i) => `<tr><td>${h(i.title)}<small class="muted"> ${h(i.sku || '')}${i.hsn ? ` · HSN ${h(i.hsn)}` : ''}${i.gst_rate !== null && i.gst_rate !== undefined ? ` · GST ${h(i.gst_rate)}%` : ''}</small></td><td class="num">${h(i.qty)}</td><td class="num">${i.unit_price_paise === null ? '<span class="muted">agree on the call</span>' : h(rs(i.unit_price_paise * i.qty))}</td></tr>`).join('')}
-        ${o.discount_paise ? `<tr><td colspan="2" class="num">Discount: ${h(o.offer_label)}</td><td class="num">-${h(rs(o.discount_paise))}</td></tr>` : ''}<tr><td colspan="2" class="num">Delivery</td><td class="num">${d.deliveryOpen ? '<span class="muted">agree on the call</span>' : h(rs(o.delivery_paise))}</td></tr><tr><td colspan="2" class="num"><strong>${priceOpen || d.deliveryOpen ? 'Total so far' : 'Total (GST included)'}</strong></td><td class="num"><strong>${h(rs(o.total_paise))}</strong></td></tr></tbody></table></div></div>
-      ${d.rentals && d.rentals.length ? `<div class="card"><div class="card-head"><h3>Rentals in this order</h3><span class="spacer"></span><a class="btn btn-sm" href="#rentals">Open rentals</a></div><div class="card-body"><ul class="list">${d.rentals.map((r) => `<li><strong>${h(r.title)}</strong> × ${h(r.qty)} <span class="muted small">${h(dayOnly(r.from_date))} to ${h(dayOnly(r.to_date))}</span> ${rentBadge(r.status)}</li>`).join('')}</ul><p class="muted small">Rent and deposit are kept with each rental, not in the total above.</p></div></div>` : ''}
+        ${o.discount_paise ? `<tr><td colspan="2" class="num">Discount: ${h(o.offer_label)}</td><td class="num">-${h(rs(o.discount_paise))}</td></tr>` : ''}<tr><td colspan="2" class="num">Delivery</td><td class="num">${d.deliveryOpen ? '<span class="muted">agree on the call</span>' : h(rs(o.delivery_paise))}</td></tr><tr><td colspan="2" class="num"><strong>${priceOpen || d.deliveryOpen ? 'Total so far' : 'Total'}</strong></td><td class="num"><strong>${h(rs(o.total_paise))}</strong></td></tr></tbody></table></div></div>` : ''}
+      ${d.rentals && d.rentals.length ? `<div class="card"><div class="card-head"><h3>Rentals</h3><span class="spacer"></span><a class="btn btn-sm" href="#rentals">Open rentals</a></div><div class="card-body"><table class="table"><thead><tr><th>Equipment</th><th class="num">Rent</th><th class="num">Deposit</th></tr></thead><tbody>${d.rentals.map((r) => `<tr><td>${h(r.title)} × ${h(r.qty)} ${rentBadge(r.status)}<small class="muted">${h(dayOnly(r.from_date))} to ${h(dayOnly(r.to_date))}</small></td><td class="num">${h(rs(r.rent_paise - (r.discount_paise || 0)))}${r.discount_paise ? `<small class="muted">${h(rs(r.discount_paise))} off</small>` : ''}</td><td class="num">${r.deposit_paise === null ? '<span class="muted">agree on the call</span>' : h(rs(r.deposit_paise))}</td></tr>`).join('')}
+        ${rentals.length ? `<tr><td colspan="2" class="num"><strong>${priceOpen || d.deliveryOpen || depositOpen ? 'To collect so far' : o.paid_at ? 'Collected' : 'To collect'}${d.items.length ? ', items and rentals' : ''}</strong></td><td class="num"><strong>${h(rs(owed))}</strong></td></tr>` : ''}</tbody></table></div></div>` : ''}
       ${d.stockMoves && d.stockMoves.length ? `<div class="card"><div class="card-head"><h3>Stock history</h3></div><div class="card-body">${R.moveRows(d.stockMoves)}</div></div>` : ''}
       </div><div>
       <div class="card"><div class="card-head"><h3>Customer</h3></div><div class="card-body"><p>${h(o.buyer_name)}<br><a href="tel:${h(o.buyer_phone)}">${h(o.buyer_phone)}</a>${o.buyer_email ? `<br>${h(o.buyer_email)}` : ''}</p><p class="muted">${addr}</p>${o.buyer_gstin ? `<p>GSTIN ${h(o.buyer_gstin)}</p>` : ''}</div></div>
       ${o.status === 'placed' ? '' : `<div class="card"><div class="card-head"><h3>${o.to_confirm ? 'Payment' : 'Payments and refunds'}</h3></div><div class="card-body">
-        ${o.to_confirm ? (o.paid_at ? `<p>Paid by ${h({ upi: 'UPI', bank: 'bank transfer' }[o.paid_via] || o.paid_via || '')} on ${h(day(o.paid_at))}</p>` : collect ? '<div class="toolbar-row"><select class="select toolbar-select-wrap" data-via aria-label="How the customer paid"><option value="">How did they pay?</option><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank transfer</option><option value="card">Card</option></select><button class="btn" data-act="pay">Record payment</button></div>' : '<p class="muted">Not paid online. Record the payment here once the order is confirmed.</p>') : ''}
+        ${o.to_confirm ? (o.paid_at ? `<p>Paid by ${h({ upi: 'UPI', bank: 'bank transfer' }[o.paid_via] || o.paid_via || '')} on ${h(day(o.paid_at))}</p>` : collect ? `<div class="toolbar-row"><select class="select toolbar-select-wrap" data-via aria-label="How the customer paid"><option value="">How did they pay?</option><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank transfer</option><option value="card">Card</option></select><button class="btn" data-act="pay">Record ${h(rs(owed))} paid</button></div>` : '<p class="muted">Not paid online. Record the payment here once the order is approved.</p>') : ''}
         ${d.payments.length ? `<ul class="list">${d.payments.map((p) => `<li><strong>${h(p.razorpay_payment_id)}</strong> ${h(rs(p.amount_paise))} · ${h(p.status)}${p.method ? ` · ${h(p.method)}` : ''}${p.refunded_paise ? ` · refunded ${h(rs(p.refunded_paise))}` : ''} ${p.dashboardUrl ? `<a href="${h(p.dashboardUrl)}" target="_blank" rel="noopener noreferrer">Open in Razorpay</a>` : ''}</li>`).join('')}</ul>` : o.to_confirm ? '' : '<p class="muted">No payment yet.</p>'}
         ${d.refundNote ? `<p class="muted small">${h(d.refundNote)}</p>` : ''}</div></div>`}
-      ${o.status === 'placed' ? '' : `<div class="card"><div class="card-head"><h3>Dispatch</h3></div><div class="card-body">
-        <p>${o.courier ? `Courier <strong>${h(o.courier)}</strong> · tracking <strong>${h(o.tracking_number)}</strong>` : '<span class="muted">Not shipped yet.</span>'}</p>
+      ${o.review ? '' : `<div class="card"><div class="card-head"><h3>${d.items.length ? 'Dispatch' : 'Next step'}</h3></div><div class="card-body">
+        <p>${o.courier ? `Courier <strong>${h(o.courier)}</strong> · tracking <strong>${h(o.tracking_number)}</strong>` : `<span class="muted">${d.items.length ? 'Not shipped yet.' : 'Hand the equipment over from <a href="#rentals">Rentals</a>.'}</span>`}</p>
         <div class="toolbar-row">${o.nextStatus ? `<button class="btn btn-primary" data-act="next" data-to="${h(o.nextStatus)}">Mark as ${h(ORDER_LABEL[o.nextStatus].toLowerCase())}</button>` : ''}
         ${canCancel ? '<button class="btn" data-act="cancel">Cancel order</button>' : ''}</div></div></div>`}
       <div class="card"><div class="card-head"><h3>Invoice and notes</h3></div><div class="card-body">
@@ -72,7 +79,17 @@
     },
     moveRows(moves) {
       if (!moves.length) return '<p class="muted">Nothing yet.</p>';
-      return `<table class="table"><thead><tr><th>When</th><th>Product</th><th class="num">Change</th><th>Why</th></tr></thead><tbody>${moves.map((m) => `<tr><td class="small">${h(day(m.created_at))}</td><td>${h(m.title || m.product_id)}</td><td class="num">${m.change > 0 ? '+' : ''}${h(m.change)}</td><td class="small">${h(m.admin_note || String(m.reason).replace(/_/g, ' '))}${m.order_id ? ` · ${h(m.order_id)}` : ''}</td></tr>`).join('')}</tbody></table>`;
+      return `<table class="table"><thead><tr><th>When</th><th>Product</th><th class="num">Change</th><th>Why</th></tr></thead><tbody>${moves.map((m) => `<tr><td class="small">${h(day(m.created_at))}</td><td>${h(m.title || m.product_id)}</td><td class="num">${m.change > 0 ? '+' : ''}${h(m.change)}</td><td class="small">${h(m.admin_note || { order_hold: 'Ordered', order_confirm: 'Ordered', order_cancelled: 'Order cancelled' }[m.reason] || String(m.reason).replace(/_/g, ' '))}${m.order_id ? ` · <a href="#order/${encodeURIComponent(m.order_id)}">${h(m.order_id)}</a>` : ''}</td></tr>`).join('')}</tbody></table>`;
+    },
+    stockRows(products) {
+      if (!products.length) return empty('No products match');
+      const STATE = { out: ['Out of stock', 'badge-accent'], low: ['Running low', 'badge-amber'], ok: ['In stock', 'badge-emerald'], uncounted: ['Not counted', 'badge-ghost'] };
+      return `<div class="table-card"><table class="table stack shop-table stock-table"><thead><tr><th>Product</th><th>Status</th><th class="num">In stock</th><th class="num">Warn at</th><th></th></tr></thead><tbody>${products.map((p) => `
+        <tr data-id="${h(p.id)}" class="is-${h(p.state)}"><td class="title-cell">${h(p.title)}<small>${h([p.sku, p.category, p.is_visible ? '' : 'hidden'].filter(Boolean).join(' · '))}</small></td>
+        <td data-label="Status">${badge(...STATE[p.state])}${p.waiting ? `<small class="muted">${h(p.waiting)} held for orders to approve</small>` : ''}</td>
+        <td class="num" data-label="In stock"><input class="input" type="number" min="0" step="1" inputmode="numeric" data-count value="${p.stock_qty === null ? '' : h(p.stock_qty)}" placeholder="Count" aria-label="In stock: ${h(p.title)}"></td>
+        <td class="num" data-label="Warn at"><input class="input" type="number" min="0" step="1" inputmode="numeric" data-level value="${p.low_stock_at === null ? '' : h(p.low_stock_at)}" placeholder="${h(p.low_at)}" aria-label="Warn when this many are left: ${h(p.title)}"></td>
+        <td class="actions"><button class="btn btn-sm" data-adjust>Add or remove</button></td></tr>`).join('')}</tbody></table></div>`;
     },
     rentalRows(list) {
       if (!list.length) return empty('No rentals match');
@@ -219,33 +236,56 @@
     }, done);
   }
 
-  views.stock = async (el) => {
-    setHeader('Stock');
-    el.innerHTML = `<p class="page-lead">Stock changes only here, always with a reason. Every change is kept in the history below.</p>
-      <div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Find a product to change" aria-label="Find a product"></div></div>
-      <div data-found></div><div data-lists>${skeletonRows(4)}</div><h2 class="label" style="margin-top:24px">History</h2><div data-moves></div>`;
-    const draw = async () => {
-      const o = (await api('GET', `shop-stock?q=${encodeURIComponent(val(el, '[data-search]'))}`)).data;
-      const line = (p) => `<li data-id="${h(p.id)}"><strong>${h(p.title)}</strong> <span class="muted small">${h(p.sku || '')}</span> <span class="spacer"></span>${p.stock_qty === null ? 'not tracked' : `${h(p.stock_qty)} left`} <button class="btn btn-sm" data-adjust>Change</button></li>`;
-      const byId = new Map([...o.low, ...o.zero, ...o.untracked, ...o.found].map((p) => [p.id, p]));
-      $('[data-found]', el).innerHTML = o.found.length ? `<ul class="list card">${o.found.map(line).join('')}</ul>` : '';
-      $('[data-lists]', el).innerHTML = `<div class="grid-2"><section class="card"><div class="card-head"><h3>Out of stock (${o.zero.length})</h3></div><ul class="list">${o.zero.map(line).join('') || '<li class="muted">None</li>'}</ul></section>
-        <section class="card"><div class="card-head"><h3>Running low (${o.lowAt} or fewer)</h3></div><ul class="list">${o.low.map(line).join('') || '<li class="muted">None</li>'}</ul></section></div>
-        ${o.untracked.length ? `<section class="card" style="margin-top:14px"><div class="card-head"><h3>Switched on for sale but stock not tracked (${o.untracked.length})</h3></div><ul class="list">${o.untracked.map(line).join('')}</ul></section>` : ''}`;
-      el.byId = byId;
-      $('[data-moves]', el).innerHTML = R.moveRows((await api('GET', 'shop-stock?view=moves')).data);
+  views.stock = async (el, [first = '']) => {
+    setHeader('Inventory');
+    const FILTERS = [['', 'All products'], ['alerts', 'Low or out of stock'], ['uncounted', 'Not counted yet'], ['ok', 'In stock']];
+    el.innerHTML = `<p class="page-lead">Type how many you have of each product. Every order takes its units off by itself, and a cancelled order puts them back. A product at 0 shows as sold out. One that is not counted can always be ordered.</p>
+      <div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Product name or SKU" aria-label="Find a product"></div>
+      <select class="select toolbar-select-wrap" data-filter aria-label="Show">${FILTERS.map(([v, l]) => `<option value="${v}"${v === first ? ' selected' : ''}>${l}</option>`).join('')}</select><span class="toolbar-count" data-n></span></div>
+      <div data-list>${skeletonRows(6)}</div><details class="card stock-history"><summary>Stock history</summary><div class="card-body" data-moves></div></details>`;
+    let all = [];
+    const draw = () => {
+      const words = val(el, '[data-search]').toLowerCase().split(/\s+/).filter(Boolean); const f = val(el, '[data-filter]');
+      const list = all.filter((p) => (!f || (f === 'alerts' ? ['low', 'out'].includes(p.state) : p.state === f)) && words.every((w) => `${p.title} ${p.sku || ''}`.toLowerCase().includes(w)));
+      $('[data-list]', el).innerHTML = R.stockRows(list);
+      $('[data-n]', el).textContent = `${list.length} ${list.length === 1 ? 'product' : 'products'}`;
     };
-    await draw();
-    $('[data-search]', el).addEventListener('input', debounce(() => draw().catch(toastError), 250));
-    el.addEventListener('click', (e) => { const li = e.target.closest('li[data-id]'); if (li && e.target.closest('[data-adjust]')) stockDialog(el.byId.get(li.dataset.id), () => draw().catch(toastError)); });
+    const load = async () => {
+      all = (await api('GET', 'shop-stock')).data.products;
+      draw();
+      if ($('.stock-history', el).open) await moves();
+    };
+    const moves = async () => { $('[data-moves]', el).innerHTML = R.moveRows((await api('GET', 'shop-stock?view=moves')).data); };
+    const saved = () => { window.dispatchEvent(new Event('medico:counts')); return load().catch(toastError); };
+    await load();
+    $('.stock-history', el).addEventListener('toggle', (e) => { if (e.target.open) moves().catch(toastError); });
+    $('[data-search]', el).addEventListener('input', debounce(draw, 150));
+    $('[data-filter]', el).onchange = draw;
+    // Typing a number saves it. The row is updated in place, so the next field keeps the focus while counting a shelf.
+    el.addEventListener('change', async (e) => {
+      const input = e.target.closest('[data-count], [data-level]'); if (!input) return;
+      const tr = input.closest('tr'); const p = all.find((x) => x.id === tr.dataset.id);
+      const count = input.hasAttribute('data-count');
+      const put = (v) => { input.value = v === null ? '' : v; };
+      if (count && input.value.trim() === '') { put(p.stock_qty); return; }
+      try {
+        await api('POST', 'shop-stock', count ? { productId: p.id, mode: 'set', counted: Number(input.value), expected: p.stock_qty, reason: 'Counted' } : { productId: p.id, mode: 'level', level: input.value });
+        all = (await api('GET', 'shop-stock')).data.products;
+        const now = document.createElement('tbody'); now.innerHTML = $('tbody', Object.assign(document.createElement('div'), { innerHTML: R.stockRows([all.find((x) => x.id === p.id)]) })).innerHTML;
+        tr.className = now.firstElementChild.className; tr.cells[1].innerHTML = now.firstElementChild.cells[1].innerHTML;
+        window.dispatchEvent(new Event('medico:counts')); toast('Saved');
+      } catch (err) { put(count ? p.stock_qty : p.low_stock_at); toastError(err); await load().catch(() => {}); }
+    });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-count], [data-level]')) e.target.blur(); });
+    el.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-id]'); if (tr && e.target.closest('[data-adjust]')) stockDialog(all.find((p) => p.id === tr.dataset.id), saved); });
   };
 
   /* Orders */
-  views.orders = async (el) => {
+  views.orders = async (el, [first = '']) => {
     setHeader('Orders', '<button class="btn" data-export>Export for accountant</button>');
-    let status = ''; let q = ''; let page = 1;
+    let status = first === 'review' ? 'review' : ''; let q = ''; let page = 1;
     el.innerHTML = `<div data-action></div><div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Order number, name or phone" aria-label="Search orders"></div>
-      <select class="select toolbar-select-wrap" data-status aria-label="Status"><option value="">All statuses</option>${Object.entries(ORDER_LABEL).map(([k, l]) => `<option value="${k}">${h(l)}</option>`).join('')}</select><span class="toolbar-count" data-count></span></div>
+      <select class="select toolbar-select-wrap" data-status aria-label="Status"><option value="">All orders</option><option value="review"${status ? ' selected' : ''}>Needs approval</option>${Object.entries(ORDER_LABEL).filter(([k]) => k !== 'placed').map(([k, l]) => `<option value="${k}">${h(l)}</option>`).join('')}</select><span class="toolbar-count" data-count></span></div>
       <div data-list>${skeletonRows(5)}</div><div data-pager></div>`;
     const load = async () => {
       const d = (await api('GET', `shop-orders?status=${status}&q=${encodeURIComponent(q)}&page=${page}`)).data;
@@ -264,7 +304,7 @@
     $('[data-export]').onclick = () => {
       const today = new Date().toISOString().slice(0, 10);
       const m = modal({ title: 'Export for the accountant', body: `<p class="muted">Paid orders in a date range (Indian time). Buyer name, GSTIN, state and amounts only: no phone or address.</p>
-        <div class="grid-2"><div class="field"><label for="x-from">From</label><input class="input" id="x-from" type="date" data-from value="${today.slice(0, 8)}01"></div><div class="field"><label for="x-to">To</label><input class="input" id="x-to" type="date" data-to value="${today}"></div></div>
+        <div class="grid-2"><div class="field"><label for="x-from">From</label><input class="input" id="x-from" type="date" data-from data-range="export" required value="${today.slice(0, 8)}01"></div><div class="field"><label for="x-to">To</label><input class="input" id="x-to" type="date" data-to data-range="export" required value="${today}"></div></div>
         <div class="field"><label for="x-kind">File</label><select class="select" id="x-kind" data-kind><option value="orders">One row per order</option><option value="items">One row per item (with GST split)</option></select></div>`,
       foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Download CSV</button>' });
       $('[data-ok]', m.el).onclick = () => { location.href = `/api/admin/shop-export?from=${encodeURIComponent(val(m.el, '[data-from]'))}&to=${encodeURIComponent(val(m.el, '[data-to]'))}&kind=${val(m.el, '[data-kind]')}`; m.close(true); };
@@ -287,20 +327,29 @@
         } else await run(b, post({ action: 'status', to }, `Marked as ${to}`)).catch(() => {});
         return;
       }
-      if (act === 'confirm') {
+      if (act === 'approve' && d.order.status === 'paid') return run(b, post({ action: 'approve' }, 'Order approved'));
+      if (act === 'decline') {
+        const paid = d.order.status === 'paid';
+        const m = modal({ title: 'Decline this order', body: `<p class="muted">Held items go back into stock and its rentals are cancelled.${paid ? ' The order then waits as Refund due: pay the money back in the Razorpay dashboard.' : ''}</p><div class="field"><label for="d-why">Reason (the customer sees this)</label><input class="input" id="d-why" data-why maxlength="200" placeholder="Such as: out of stock, or we could not reach you"></div>`,
+          foot: '<button class="btn" data-close>Back</button><button class="btn btn-danger" data-ok>Decline order</button>' });
+        $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => { await post({ action: 'cancel', reason: val(m.el, '[data-why]') }, 'Order declined')(); m.close(true); });
+        return;
+      }
+      if (act === 'approve') {
         const open = d.items.filter((i) => i.unit_price_paise === null);
-        const m = modal({ title: `Confirm order ${d.order.id}`, body: `<p class="muted">Do this after the call. It takes counted items out of stock.</p>${open.map((i) => `<div class="field"><label for="p-${h(i.id)}">Price of one ${h(i.title)} (₹, GST included)</label><input class="input" id="p-${h(i.id)}" data-price="${h(i.id)}" type="number" min="1" step="0.01" inputmode="decimal"></div>`).join('')}
+        const deposits = d.rentals.filter((r) => r.status === 'requested' && r.deposit_paise === null);
+        const m = modal({ title: `Approve order ${d.order.id}`, body: `<p class="muted">Do this after the call.${d.rentals.length ? ' It also books the rental dates.' : ''}</p>${deposits.map((r) => `<div class="field"><label for="dep-${h(r.id)}">Refundable deposit for ${h(r.title)} (₹)</label><input class="input" id="dep-${h(r.id)}" data-deposit="${h(r.id)}" type="number" min="0" step="0.01" inputmode="decimal"><span class="hint">Type 0 for none.</span></div>`).join('')}${open.map((i) => `<div class="field"><label for="p-${h(i.id)}">Price of one ${h(i.title)} (₹, GST included)</label><input class="input" id="p-${h(i.id)}" data-price="${h(i.id)}" type="number" min="1" step="0.01" inputmode="decimal"></div>`).join('')}
           <div class="field"><label for="c-del">Delivery charge (₹)</label><input class="input" id="c-del" data-del type="number" min="0" step="0.01" inputmode="decimal" value="${d.deliveryOpen ? '' : h(d.order.delivery_paise / 100)}"><span class="hint">Type 0 for free delivery.</span></div>`,
-        foot: '<button class="btn" data-close>Not yet</button><button class="btn btn-primary" data-ok>Confirm order</button>' });
+        foot: '<button class="btn" data-close>Not yet</button><button class="btn btn-primary" data-ok>Approve order</button>' });
         $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => {
           if (val(m.el, '[data-del]') === '') throw new Error('Type the delivery charge you agreed. Use 0 for free delivery.');
-          await post({ action: 'confirm', delivery: val(m.el, '[data-del]'), prices: Object.fromEntries($$('[data-price]', m.el).map((x) => [x.dataset.price, x.value])) }, 'Order confirmed')();
+          await post({ action: 'approve', deposits: Object.fromEntries($$('[data-deposit]', m.el).map((x) => [x.dataset.deposit, x.value])), delivery: val(m.el, '[data-del]'), prices: Object.fromEntries($$('[data-price]', m.el).map((x) => [x.dataset.price, x.value])) }, 'Order approved')();
           m.close(true);
         });
         return;
       }
       if (act === 'pay') return run(b, post({ action: 'pay', via: val(el, '[data-via]') }, 'Payment recorded'));
-      if (act === 'cancel' && d.order.to_confirm) { if (await confirmBox('Cancel this order?', d.order.paid_at ? 'Counted items go back into stock and the order is marked refunded. Give the customer the money back yourself.' : 'Counted items go back into stock. Rentals in it that are not confirmed yet are cancelled too.', { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
+      if (act === 'cancel' && d.order.status !== 'pending_payment') { if (await confirmBox('Cancel this order?', `Counted items go back into stock and rentals not handed over yet are cancelled.${!d.order.to_confirm ? ' The order then waits as Refund due: pay the money back in the Razorpay dashboard.' : d.order.paid_at ? ' It is marked refunded: give the customer the money back yourself.' : ''}`, { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
       if (act === 'cancel') { if (await confirmBox('Cancel this unpaid order?', 'Razorpay is checked first. If a payment exists the order is marked paid instead.', { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
       if (act === 'invoice') return run(b, post({ action: 'invoice', invoiceNumber: val(el, '[data-inv]') }, 'Invoice number saved'));
       if (act === 'note') return run(b, post({ action: 'note', note: val(el, '[data-note]') }, 'Note added'));
@@ -417,7 +466,7 @@
     const m = modal({ title: offer ? 'Edit offer' : 'New offer', wide: true, body: `
       <div class="grid-2">${f('name', 'Name customers see', 'Such as "Winter offer".', 'text', 'maxlength="60"')}${f('code', 'Code (optional)', 'Leave empty and the discount applies by itself.', 'text', 'maxlength="20" autocomplete="off" style="text-transform:uppercase"')}</div>
       <div class="grid-3">${pick('applies_to', 'For', [['both', 'Products and rentals'], ['sale', 'Products only'], ['rental', 'Rentals only']])}${pick('kind', 'Discount type', [['percent', 'Percentage'], ['fixed', 'Fixed amount']])}${f('value', 'Percent off', '', 'number', num)}</div>
-      <div class="grid-3">${f('starts_on', 'First day (optional)', '', 'date')}${f('ends_on', 'Last day (optional)', 'Runs until midnight that day.', 'date')}${f('usage_limit', 'Total uses (optional)', 'Empty means no limit.', 'number', 'min="1" step="1" inputmode="numeric"')}</div>
+      <div class="grid-3">${f('starts_on', 'First day (optional)', '', 'date', 'data-range="offer"')}${f('ends_on', 'Last day (optional)', 'Runs until midnight that day.', 'date', 'data-range="offer"')}${f('usage_limit', 'Total uses (optional)', 'Empty means no limit.', 'number', 'min="1" step="1" inputmode="numeric"')}</div>
       <div class="grid-2">${f('min_spend', 'Minimum spend in rupees (optional)', 'Before delivery and deposit.', 'number', num)}${f('max_discount', 'Most it can take off in rupees (optional)', '', 'number', num)}</div>
       <label class="switch switch-row"><input type="checkbox" data-k="active" ${o.active ? 'checked' : ''}><span><strong>Offer is on</strong><small>Off stops it at once. Orders already placed keep their discount.</small></span></label>
       <label class="switch switch-row"><input type="checkbox" data-k="show_strip" ${o.show_strip ? 'checked' : ''}><span><strong>Show at the top of the website</strong><small>One line above the menu on every page, with the code if there is one. The newest offer shows if there are several.</small></span></label>

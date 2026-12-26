@@ -1,0 +1,71 @@
+/* Dropdowns and calendars (assets/js/pickers.js), shared by the site and the admin. */
+.pick { position: relative; display: block; min-width: 0; }
+.pick > select, .pick > input { pointer-events: none; }
+.pick-select, .pick-date { cursor: pointer; }
+.pick:has(> :disabled) { cursor: not-allowed; }
+.pick.toolbar-select-wrap > select { height: 100%; }
+.pick-date > input::-webkit-calendar-picker-indicator { opacity: 0; }
+.pick-date:not([data-pick-host])::after {
+  content: ''; position: absolute; right: 13px; top: 50%; width: 16px; height: 16px; margin-top: -8px; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='2'/%3E%3Cpath d='M16 2v4M8 2v4M3 10h18'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.pick.is-open > select, .pick.is-open:not([data-pick-host]) > input { border-color: var(--ink); }
+
+.pick-pop {
+  position: fixed; inset: auto; margin: 0; padding: 5px; overflow: auto; overscroll-behavior: contain;
+  color: var(--ink); background: #fff; border: 1px solid rgba(9, 13, 22, .12); border-radius: 12px;
+  box-shadow: 0 12px 32px -8px rgba(9, 13, 22, .2); font-size: 14px; font-weight: 400; text-align: left; letter-spacing: normal;
+  max-width: calc(100vw - 16px); cursor: default;
+  transition: opacity .14s cubic-bezier(.23, 1, .32, 1), transform .14s cubic-bezier(.23, 1, .32, 1);
+}
+@starting-style { .pick-pop { opacity: 0; transform: scale(.98); } }
+.pick-pop:focus { outline: none; }
+.pick-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 36px; padding: 7px 10px; border-radius: 8px; line-height: 1.35; cursor: pointer; }
+.pick-option.is-on { background: #f1f2f4; }
+.pick-option svg { flex: none; width: 15px; height: 15px; visibility: hidden; }
+.pick-option[aria-selected="true"] { font-weight: 600; }
+.pick-option[aria-selected="true"] svg { visibility: visible; }
+.pick-option[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+
+.pick-cal { width: 304px; padding: 12px; }
+.cal { user-select: none; -webkit-user-select: none; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.cal-title { font-size: 15px; font-weight: 600; }
+.cal-nav { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; color: var(--ink); background: none; border: 0; border-radius: 50%; cursor: pointer; }
+.cal-nav svg { width: 18px; height: 18px; }
+.cal-nav:disabled { opacity: .25; cursor: default; }
+.cal-week, .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
+.cal-week span { padding-bottom: 6px; font-size: 12px; color: var(--muted); text-align: center; }
+.cal-grid { row-gap: 2px; }
+.cal-grid button { display: grid; place-items: center; height: 40px; padding: 0; color: var(--ink); background: none; border: 0; font: inherit; font-size: 14px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.cal-grid button span { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; }
+.cal-grid button:disabled { color: #b8bcc4; cursor: default; }
+.cal-grid [aria-current] span { box-shadow: inset 0 0 0 1px rgba(9, 13, 22, .22); }
+/* The band runs behind the days: half a cell under the first and last one */
+.cal-grid .is-between { background: #eef0f2; }
+.cal-grid .is-first { background: linear-gradient(to right, transparent 50%, #eef0f2 50%); }
+.cal-grid .is-last { background: linear-gradient(to left, transparent 50%, #eef0f2 50%); }
+.cal-grid .is-between:nth-child(7n) { border-radius: 0; }
+.cal-grid .is-end span { color: #fff; background: var(--ink); box-shadow: none; font-weight: 600; }
+.cal-grid button:focus { outline: none; }
+.cal-grid button:focus-visible span, .cal-nav:focus-visible, .cal-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .cal-nav:not(:disabled):hover, .cal-grid button:not(:disabled, .is-end):hover span { background: #e6e8eb; }
+}
+.cal-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; }
+.cal-foot .input { width: auto; min-height: 36px; }
+.cal-hint { flex: 1; color: var(--muted); }
+.cal-link { min-height: 36px; padding: 0 8px; color: var(--ink); background: none; border: 0; border-radius: 6px; font: inherit; font-weight: 600; cursor: pointer; }
+
+.cal-inline .cal-grid button, .cal-inline .cal-grid button span { height: 44px; }
+.cal-inline .cal-grid button span { width: 44px; max-width: 100%; }
+.cal-inline .cal-grid button { font-size: 15px; }
+.cal-sum { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.cal-sum > div { flex: 1; min-width: 0; }
+.cal-sum div span { display: block; font-size: 13px; color: var(--muted); }
+.cal-sum strong { font-size: 15px; font-weight: 600; color: var(--ink); }
+.cal-pill { flex: none; padding: 6px 12px; font-size: 13px; font-weight: 600; color: var(--ink); background: #eef0f2; border-radius: 99px; font-variant-numeric: tabular-nums; }
+.cal-pill.is-off { opacity: .45; }
+/* The two fields behind the open calendar: only their error text shows */
+.is-behind-calendar > label, .is-behind-calendar > input { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .pick-pop { transition: none; } }

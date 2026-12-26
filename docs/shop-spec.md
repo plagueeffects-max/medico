@@ -8,7 +8,7 @@ Status: agreed direction, December 2026. Every shop ticket follows this file. If
 - Razorpay takes the money (the firm's own account). Stripe is invite-only for Indian businesses.
 - Our database is the only record of products, prices, stock, orders and rentals. Razorpay's dashboard is used only for payments, refunds, settlements and disputes.
 - Guests can fill a cart without logging in. Contact and address details are required at checkout. There are no customer accounts in version 1.
-- Two separate flows: **buy** (cart, then payment) and **rent** (booking request, then staff confirm). They never share a cart.
+- Two flows, one cart: **buy** and **rent**. Every order, paid online or not, waits for staff approval before it is packed or handed over.
 - Every visible product goes in the cart unless its stock is counted at 0. A product without a price says "Price on request". One cart holds products and rentals.
 
 ## Safety rules for everyone
@@ -69,7 +69,7 @@ Rental status: `requested`, `confirmed`, `out`, `returned`, `cancelled`.
 5. An order becomes `paid` only after the server verifies the Razorpay signature, amount, currency and order id. The browser callback and the webhook use the same function, and running it twice changes nothing.
 6. The webhook signature is checked against the raw body with a constant-time comparison.
 7. An expired reservation returns its stock exactly once. A payment that arrives after expiry takes the stock again if available, otherwise the order becomes `refund_due` and staff are alerted.
-8. An order is paid online only when every line can be (`isBuyable`), a delivery charge is decided, there is no rental and the total is at most Rs 5,00,000. Any other order is placed unpaid (`placed`), and staff confirm it by phone.
+8. An order is paid online only when every line can be (`isBuyable`), a delivery charge is decided, there is no rental and the total is at most Rs 5,00,000. Any other order is placed unpaid (`placed`), and staff approve it by phone.
 9. Rental requests take no payment, so they do not depend on `shop_open`; each item has its own `rental_enabled` switch. Rental dates are checked per day: overlapping `confirmed` and `out` bookings may not exceed `rental_units`.
 10. No live Razorpay key can be used while `RAZORPAY_MODE` is not `live`.
 
@@ -87,10 +87,11 @@ Success is `{ success: true, ... }`. Failure is `{ success: false, message, code
 
 Settings that the owner controls in Admin > Settings: delivery charge, free-delivery threshold, serviceable pincodes, whether the shop is open, grievance officer, GSTIN and medical device registration number.
 
-## Orders confirmed by phone
+## Approval
 
 `placed` -> `confirmed` -> `packed` -> `shipped` -> `delivered`. Payment is recorded by staff (cash, UPI, bank transfer, card) and can come at any step after `confirmed`.
-Stock is taken when staff confirm, only for products that are counted. The order row holds product money only; rent and deposit stay on each rental row.
+Every order starts in review: `placed`, or `paid` online without `approved_at`. Staff approve it (price, delivery and deposits are filled in then, and its rentals are booked) or decline it with a reason the customer reads. `packed` is refused before approval.
+Counted units leave the stock when the order is placed and return when it is declined or cancelled. `low_stock_at` is the alert level per product (3 when empty). The order row holds product money only; rent and deposit stay on each rental row.
 The checkout sends the `mode` it showed (`online` or `confirm`). If the server works out another one it answers `mode_changed`, and nothing is saved.
 `shop_delivery_charge` null means "not decided", 0 means free.
 
@@ -141,3 +142,7 @@ Source: `C:/Users/Furqan/Documents/medico-live-export` (70 products, 23 categori
 - The order transaction locks the offer and checks it again. If it changed or ran out, the buyer gets `price_changed` with the new total and nothing is saved.
 - The discount is stored on the order and on each line, so GST in the export is worked out on what was really paid.
 - The strip above the header shows the newest offer marked for it that can be used now: a product offer needs an open shop. It is hidden on checkout and order pages.
+
+## Front door (`api/_lib/guard.js`)
+
+Pages and `/api/*` refuse known copy tools (403) and slow down floods per visitor (429). Search engines, AI search and link previews are let in on purpose. Counts live in each server's memory; if a real flood comes, switch on Bot Protection in the Vercel Firewall. An admin session lasts 12 hours, and changing `ADMIN_PASSWORD` signs every device out.

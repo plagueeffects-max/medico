@@ -165,7 +165,8 @@
     }
     const label = q.offer ? q.offer.name : q.offerLabel;
     if (q.discountPaise) row(label ? `Discount: ${label}` : 'Discount', `−${money(q.discountPaise)}`, 'sum-discount');
-    row('Delivery', open.delivery ? LATER : q.deliveryPaise ? money(q.deliveryPaise) : 'Free');
+    // An order declined before delivery was agreed says nothing about it, instead of promising it free
+    if (q.status !== 'cancelled' || q.deliveryPaise) row('Delivery', open.delivery ? LATER : q.deliveryPaise ? money(q.deliveryPaise) : 'Free');
     const isOpen = open.price || open.deposit || open.delivery;
     row(isOpen ? 'Total so far' : 'Total', isOpen && !q.totalPaise ? LATER : money(q.totalPaise), 'sum-total');
   }
@@ -296,7 +297,7 @@
           h('a', { class: 'cart-title', href }, name),
           l.from ? h('p', { class: 'cart-unit' }, span(l), l.days ? `, ${l.days} ${l.days === 1 ? 'day' : 'days'}` : '') : null,
           l.from && l.ok && l.days ? h('p', { class: 'cart-unit' }, l.depositPaise == null ? 'Refundable deposit: we confirm it on the call' : `Refundable deposit ${money(l.depositPaise)}`) : null,
-          l.unitPaise != null ? h('p', { class: 'cart-unit' }, `${money(l.unitPaise)} each, including GST`) : null,
+          l.unitPaise != null ? h('p', { class: 'cart-unit' }, `${money(l.unitPaise)} each`) : null,
           !l.from && l.ok && l.unitPaise === null ? h('p', { class: 'cart-unit' }, 'We confirm the price on the call') : null,
           problem ? h('p', { class: 'cart-issue', role: 'alert' }, problem.text) : null,
           problem && (problem.fix || problem.dates)

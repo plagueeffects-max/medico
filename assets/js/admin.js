@@ -227,7 +227,7 @@
   const NAV = [
     ['overview', 'Overview'],
     ['orders', 'Orders', 1], ['rentals', 'Rentals'], ['inquiries', 'Enquiries'],
-    ['products', 'Products', 1], ['stock', 'Stock'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'],
+    ['products', 'Products', 1], ['stock', 'Inventory'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'],
     ['articles', 'Articles', 1], ['writer', 'AI writer'], ['media', 'Pictures'], ['copy', 'Site text'],
     ['shopsettings', 'Shop settings', 1], ['settings', 'Settings'],
   ];
@@ -236,7 +236,7 @@
   let leaveGuard = null; // returns true if it is OK to leave the current view
   const state = { counts: {}, me: null };
 
-  const setCounts = (d) => { state.counts = { inquiries: d.inquiries_new, orders: d.orders_new, rentals: d.rentals_new }; };
+  const setCounts = (d) => { state.counts = { inquiries: d.inquiries_new, orders: d.orders_new, rentals: d.rentals_new, stock: d.stock_out + d.stock_low }; };
   function renderNav(active) {
     const count = (id) => (state.counts[id] ? `<span class="count" aria-label="${state.counts[id]} new">${state.counts[id]}</span>` : '');
     $('#nav').innerHTML = NAV.map(([id, label, group]) => `<a href="#${id}" data-nav="${id}"${group ? ' class="is-group"' : ''}${id === active ? ' aria-current="page"' : ''}>${icon(id)}<span>${label}</span>${count(id)}</a>`).join('');
@@ -439,7 +439,7 @@
       <div class="chart-plot" data-plot tabindex="0" role="group" aria-label="${h(c.title)} chart. Use the left and right arrow keys to read each bar."></div>
       <div class="chart-foot">
         <button class="btn btn-sm btn-icon" data-step="-1" aria-label="Earlier">${icon('chevronLeft')}</button>
-        <label class="chart-date"><span data-range>&nbsp;</span><input type="date" data-date min="2000-01-01" max="${todayIst()}" aria-label="${h(c.title)}: go to a date"></label>
+        <div class="chart-date" data-pick-host><span data-range>&nbsp;</span><input type="date" data-date min="2000-01-01" max="${todayIst()}" aria-label="${h(c.title)}: go to a date" data-no-clear></div>
         <button class="btn btn-sm btn-icon" data-step="1" aria-label="Later">${icon('chevronRight')}</button>
       </div>`;
     const plot = $('[data-plot]', box);
@@ -488,7 +488,6 @@
       load();
     }; });
     // Chrome opens the calendar only from its own icon, so open it from the whole range
-    $('[data-date]', box).onclick = (e) => { try { e.target.showPicker(); } catch { /* typing still works */ } };
     $('[data-date]', box).onchange = (e) => { if (e.target.value && e.target.validity.valid) { date = e.target.value; load(); } };
     // Arrow keys read the bars one by one, like moving the mouse over them
     plot.onkeydown = (e) => {
@@ -519,9 +518,10 @@
     const hidden = (k) => { try { return sessionStorage.getItem(`medico_dismiss_${k}`) === '1'; } catch { return false; } };
 
     const todos = [];
-    if (d.orders_new) todos.push({ icon: 'orders', tone: 'amber', title: `${plural(d.orders_new, 'order')} to confirm`, text: 'Call the customer, agree price and delivery, then confirm.', href: '#orders' });
+    if (d.orders_new) todos.push({ icon: 'orders', tone: 'amber', title: `${plural(d.orders_new, 'order')} to approve`, text: 'Call the customer, then approve or decline.', href: '#orders/review' });
     if (d.rentals_new) todos.push({ icon: 'rentals', tone: 'amber', title: `${plural(d.rentals_new, 'rental')} to confirm`, text: 'Call the customer, agree the dates, then confirm.', href: '#rentals' });
-    if (d.orders_to_pack) todos.push({ icon: 'orders', tone: 'blue', title: `${plural(d.orders_to_pack, 'order')} to pack`, text: 'Confirmed or paid, ready to pack and send.', href: '#orders' });
+    if (d.orders_to_pack) todos.push({ icon: 'orders', tone: 'blue', title: `${plural(d.orders_to_pack, 'order')} to pack`, text: 'Approved, ready to pack and send.', href: '#orders' });
+    if (d.stock_out || d.stock_low) todos.push({ icon: 'stock', tone: d.stock_out ? 'red' : 'amber', title: [d.stock_out ? `${plural(d.stock_out, 'product')} out of stock` : '', d.stock_low ? `${d.stock_out ? d.stock_low : plural(d.stock_low, 'product')} running low` : ''].filter(Boolean).join(', '), text: 'Order more, or correct the count.', href: '#stock/alerts' });
     if (d.inquiries_new) todos.push({ icon: 'inquiries', tone: 'red', title: plural(d.inquiries_new, 'new enquiry', 'new enquiries'), text: 'Call or WhatsApp them back.', href: '#inquiries' });
     if (waiting) todos.push({ icon: 'articles', tone: 'blue', title: `${plural(waiting, 'article')} to review`, text: 'Read the draft, then publish.', href: '#articles/review' });
 

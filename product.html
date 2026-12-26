@@ -31,14 +31,16 @@
   <link rel="manifest" href="/favicon/site.webmanifest">
   <link rel="preload" href="/assets/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/inter-800.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css?v=15">
+  <link rel="stylesheet" href="/assets/css/site.css?v=16">
+  <link rel="stylesheet" href="/assets/css/pickers.css?v=1">
   <script>document.documentElement.classList.add('js');</script>
   <script src="/assets/vendor/gsap.min.js" defer></script>
   <script src="/assets/vendor/ScrollTrigger.min.js" defer></script>
   <script src="/assets/vendor/SplitText.min.js" defer></script>
-  <script src="/assets/js/site.js?v=14" defer></script>
+  <script src="/assets/js/pickers.js?v=1" defer></script>
+  <script src="/assets/js/site.js?v=15" defer></script>
   <!-- /@head -->
-  <link rel="stylesheet" href="/assets/css/shop.css?v=10">
+  <link rel="stylesheet" href="/assets/css/shop.css?v=11">
   <link rel="stylesheet" href="/assets/css/pages.css?v=12">
 </head>
 
@@ -137,7 +139,7 @@
       </div>
     </div>
     <span class="scroll-progress" aria-hidden="true"></span>
-    <script src="/assets/js/cart.js?v=3" defer></script>
+    <script src="/assets/js/cart.js?v=4" defer></script>
   </header>
   <!-- /@header -->
 
@@ -175,8 +177,9 @@
 
             <div class="pd-price" id="pd-price-wrap" hidden data-hero>
               <span class="pd-price-value" id="pd-price"></span>
-              <span class="pd-price-note" id="pd-price-note">Price includes GST. Delivery is confirmed before you pay.</span>
+              <span class="pd-price-note" id="pd-price-note">Delivery is confirmed before you pay.</span>
             </div>
+            <p class="pd-few" id="pd-few" hidden>Only a few left</p>
             <p class="pd-rent-line" id="pd-rent-line" hidden></p>
 
             <div class="pd-actions" data-hero>
@@ -382,6 +385,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.6/dist/purify.min.js" defer></script>
   <script src="/assets/js/products-data.js?v=5" defer></script>
-  <script src="/assets/js/product.js?v=8" defer></script>
+  <script src="/assets/js/product.js?v=9" defer></script>
 </body>
 </html>

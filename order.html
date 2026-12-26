@@ -19,14 +19,16 @@
   <link rel="manifest" href="/favicon/site.webmanifest">
   <link rel="preload" href="/assets/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/inter-800.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css?v=15">
+  <link rel="stylesheet" href="/assets/css/site.css?v=16">
+  <link rel="stylesheet" href="/assets/css/pickers.css?v=1">
   <script>document.documentElement.classList.add('js');</script>
   <script src="/assets/vendor/gsap.min.js" defer></script>
   <script src="/assets/vendor/ScrollTrigger.min.js" defer></script>
   <script src="/assets/vendor/SplitText.min.js" defer></script>
-  <script src="/assets/js/site.js?v=14" defer></script>
+  <script src="/assets/js/pickers.js?v=1" defer></script>
+  <script src="/assets/js/site.js?v=15" defer></script>
   <!-- /@head -->
-  <link rel="stylesheet" href="/assets/css/shop.css?v=10">
+  <link rel="stylesheet" href="/assets/css/shop.css?v=11">
 </head>
 
 <body data-page="shop">
@@ -124,7 +126,7 @@
       </div>
     </div>
     <span class="scroll-progress" aria-hidden="true"></span>
-    <script src="/assets/js/cart.js?v=3" defer></script>
+    <script src="/assets/js/cart.js?v=4" defer></script>
   </header>
   <!-- /@header -->
 
@@ -145,6 +147,7 @@
             <p class="pill" id="order-pill"></p>
             <p class="order-state-text" id="order-state-text"></p>
             <p class="order-state-sub" id="order-state-sub"></p>
+            <ol class="order-steps" id="order-steps" aria-label="Progress" hidden></ol>
           </div>
           <div class="order-grid">
             <section aria-labelledby="order-items-title">
@@ -312,6 +315,6 @@
   </div>
   <!-- /@dialog -->
 
-  <script src="/assets/js/order.js?v=3" defer></script>
+  <script src="/assets/js/order.js?v=4" defer></script>
 </body>
 </html>
