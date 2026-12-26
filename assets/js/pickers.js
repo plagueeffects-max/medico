@@ -42,6 +42,7 @@
   document.addEventListener('pointerdown', (e) => { if (open && !open.host.contains(e.target)) close(); }, true);
   addEventListener('scroll', (e) => { if (open && !(e.target instanceof Element && open.pop.contains(e.target))) close(); }, true);
   addEventListener('resize', () => close());
+  addEventListener('blur', () => close()); // a click inside an embedded preview never reaches this page
   /** Escape closes the list only, not the dialog around it. */
   const escape = (e) => { if (e.key !== 'Escape') return false; e.preventDefault(); e.stopPropagation(); close(true); return true; };
 
@@ -60,7 +61,8 @@
   const onHost = (host, field, start) => host.addEventListener('click', (e) => {
     if (e.target === field) return;
     e.preventDefault(); // inside a <label>, the click would move the focus back to the field
-    if (field.disabled || (open && open.pop.contains(e.target))) return;
+    // Picking an option closes the list first, and the same click must not open it again
+    if (field.disabled || e.composedPath().some((n) => n.classList && n.classList.contains('pick-pop'))) return;
     if (open && open.host === host) { close(true); return; }
     field.focus({ preventScroll: true });
     start();

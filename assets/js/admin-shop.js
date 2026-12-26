@@ -26,6 +26,75 @@
   const rentDue = (r) => r.rent_paise - (r.discount_paise || 0) + (r.deposit_paise || 0);
   const rentBadge = (s) => badge(RENT_LABEL[s] || s, RENT_TONE[s]);
   const empty = (text) => `<div class="empty"><h3>${h(text)}</h3></div>`;
+  const some = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const initials = (name) => String(name || '').replace(/[^\p{L}\s]/gu, ' ').split(/\s+/).filter((w) => w && !/^(dr|mr|mrs|ms|prof)$/i.test(w)).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  /** Name over a grey line, with initials or a picture before it. `open` makes the name the button that opens the row. */
+  const person = (name, sub, open) => `<div class="dt-who"><span class="dt-face" aria-hidden="true">${h(initials(name))}</span><div>${open ? `<button type="button" class="row-title" data-open>${h(name)}</button>` : `<strong>${h(name)}</strong>`}<small>${h(sub || '')}</small></div></div>`;
+  const thing = (p, sub, title = p.title) => `<div class="dt-who">${p.main_image ? `<img class="thumb" src="${h(p.main_image)}" alt="" loading="lazy">` : ''}<div>${h(title)}<small>${h(sub || '')}</small></div></div>`;
+  /** Call and WhatsApp for a buyer. The phone number is only ever put in as digits. */
+  const reach = (name, phone, about) => {
+    const digits = String(phone || '').replace(/[^\d+]/g, ''); if (!digits || !window.Admin) return '';
+    const { icon, waLink } = window.Admin; const wa = waLink(phone, name, about);
+    return `<a class="btn btn-sm btn-icon" href="tel:${h(digits)}" data-tip="Call" aria-label="Call ${h(name)}">${icon('phone')}</a>${wa ? `<a class="btn btn-sm btn-icon" href="${h(wa)}" target="_blank" rel="noopener" data-tip="WhatsApp" aria-label="WhatsApp ${h(name)}">${icon('whatsapp')}</a>` : ''}`;
+  };
+  const NOT_PAID = (o) => o.to_confirm && o.paid_at === null && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status);
+  const STOCK_STATE = { out: ['Out of stock', 'badge-accent'], low: ['Running low', 'badge-amber'], ok: ['In stock', 'badge-emerald'], uncounted: ['Not counted', 'badge-ghost'] };
+  const OFFER_STATE = { live: ['Live', 'badge-emerald'], scheduled: ['Starts later', 'badge-blue'], ended: ['Ended', 'badge-ghost'], used_up: ['Used up', 'badge-ghost'], off: ['Off', 'badge-ghost'] };
+  const onSite = (p) => (p.is_visible === false ? ['Product hidden', 'badge-ghost'] : p.rental_enabled && !p.rental_missing.length ? ['Online booking', 'badge-emerald'] : ['Ask to rent', 'badge-amber']);
+  const number = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+
+  /* ---------------- the columns of each list, for AdminTable ---------------- */
+  const COLS = {
+    orders: [
+      { key: 'order', label: 'Order', title: true, cls: 'title-cell', html: (o) => `<a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${[o.item_count ? some(o.item_count, 'item') : '', o.rental_count ? some(o.rental_count, 'rental') : ''].filter(Boolean).join(', ')}</small>` },
+      { key: 'buyer', label: 'Customer', sort: true, html: (o) => person(o.buyer_name, o.buyer_phone) },
+      { key: 'status', label: 'Status', html: (o) => `${orderBadge(o.status, o.review)}${NOT_PAID(o) ? '<small>not paid yet</small>' : ''}` },
+      { key: 'placed', label: 'Placed', sort: true, first: 'desc', cls: 'dt-when', html: (o) => { const [date, time] = day(o.created_at).split(/, (?=\d+:)/); return `${h(date)}<small>${h(time)}</small>`; } },
+      { key: 'invoice', label: 'Invoice', cls: 'small dt-extra', html: (o) => (o.invoice_number ? h(o.invoice_number) : '<span class="muted">none</span>') },
+      { key: 'total', label: 'Total', num: true, sort: true, first: 'desc', html: (o) => (o.price_open ? '<span class="muted">price needed</span>' : h(rs(o.total_paise + Number(o.rental_paise || 0)))) },
+      { key: 'do', cls: 'actions', html: (o) => `${o.review ? `<a class="btn btn-sm" href="#order/${encodeURIComponent(o.id)}">Review</a>` : ''}${reach(o.buyer_name, o.buyer_phone, `about your order ${o.id}`)}` },
+    ],
+    rentals: [
+      { key: 'equipment', label: 'Equipment', title: true, cls: 'title-cell', sort: true, html: (r) => `<button type="button" class="row-title" data-open>${h(r.product_title || r.product_id)}</button><small>${h(some(Number(r.qty), 'unit'))}</small>` },
+      { key: 'customer', label: 'Customer', sort: true, html: (r) => person(r.buyer_name, r.buyer_phone) },
+      { key: 'status', label: 'Status', html: (r) => rentBadge(r.status) },
+      { key: 'dates', label: 'Dates', cls: 'dt-when', sort: true, html: (r) => `${h(dayOnly(r.from_date))}<small>to ${h(dayOnly(r.to_date))}</small>` },
+      { key: 'rent', label: 'Rent', num: true, sort: true, first: 'desc', html: (r) => `${h(rs(r.rent_paise - (r.discount_paise || 0)))}<small>${r.deposit_paise === null ? 'deposit not agreed' : r.deposit_paise ? `and ${h(rs(r.deposit_paise))} deposit` : ''}</small>` },
+      { key: 'do', cls: 'actions', html: (r) => `${{ requested: 'Confirm', confirmed: 'Hand over', out: 'Return' }[r.status] ? `<button type="button" class="btn btn-sm" data-open>${{ requested: 'Confirm', confirmed: 'Hand over', out: 'Return' }[r.status]}</button>` : ''}${reach(r.buyer_name, r.buyer_phone, 'about your rental')}` },
+    ],
+    equipment: [
+      { key: 'title', label: 'Equipment', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => thing(p, p.category) },
+      { key: 'rent', label: 'Rent per day', num: true, sort: (p) => number(p.rent_per_day), first: 'desc', html: (p) => (p.rent_per_day ? h(rupees(p.rent_per_day)) : '<span class="muted">none</span>') },
+      { key: 'deposit', label: 'Deposit', num: true, sort: (p) => number(p.rental_deposit), first: 'desc', html: (p) => (p.rental_deposit === null ? '<span class="muted">not set</span>' : h(rupees(p.rental_deposit))) },
+      { key: 'units', label: 'Units', num: true, sort: (p) => Number(p.rental_units || 0), first: 'desc', text: (p) => p.rental_units ?? 0 },
+      { key: 'site', label: 'On the website', html: (p) => `${badge(...onSite(p))}${p.rental_missing.length ? `<small>Booking needs ${h(p.rental_missing.map((m) => m.text).join(', '))}</small>` : p.rental_enabled ? '' : '<small>Ready. Switch booking on in Edit.</small>'}` },
+      { key: 'do', cls: 'actions', html: (p) => `<button type="button" class="btn btn-sm" data-open aria-label="Edit ${h(p.title)}">Edit</button>` },
+    ],
+    offers: [
+      { key: 'name', label: 'Offer', title: true, cls: 'title-cell', sort: (o) => o.name, html: (o) => `${h(o.name)}<small>${h(o.summary)}</small>` },
+      { key: 'code', label: 'Code', html: (o) => (o.code ? `<span class="dt-code">${h(o.code)}</span>` : '<span class="muted">applies by itself</span>') },
+      { key: 'status', label: 'Status', html: (o) => badge(...OFFER_STATE[o.state]) },
+      { key: 'used', label: 'Used', num: true, sort: (o) => Number(o.uses), first: 'desc', html: (o) => `${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}${o.given_paise ? `<small>${h(rs(o.given_paise))} off ${h(rs(o.earned_paise + o.given_paise))}</small>` : ''}` },
+      { key: 'site', label: 'On the website', cls: 'small', html: (o) => (o.on_strip ? 'Showing at the top of every page' : o.show_strip && o.state === 'live' ? '<span class="muted">Not showing: the shop is closed, nothing is open for booking, or a newer offer is showing</span>' : '<span class="muted">No</span>') },
+      { key: 'do', cls: 'actions', html: (o) => `<button type="button" class="btn btn-sm" data-open aria-label="Edit ${h(o.name)}">Edit</button>` },
+    ],
+    stock: [
+      { key: 'title', label: 'Product', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => thing(p, [p.sku, p.category, p.is_visible ? '' : 'hidden'].filter(Boolean).join(' · ')) },
+      { key: 'status', label: 'Status', live: true, html: (p) => `${badge(...STOCK_STATE[p.state])}${p.waiting ? `<small>${h(p.waiting)} held for orders to approve</small>` : ''}` },
+      { key: 'count', label: 'In stock', num: true, sort: (p) => p.stock_qty, html: (p) => `<input class="input" type="number" min="0" step="1" inputmode="numeric" data-count value="${p.stock_qty === null ? '' : h(p.stock_qty)}" placeholder="Count" aria-label="In stock: ${h(p.title)}">` },
+      { key: 'level', label: 'Warn at', num: true, html: (p) => `<input class="input" type="number" min="0" step="1" inputmode="numeric" data-level value="${p.low_stock_at === null ? '' : h(p.low_stock_at)}" placeholder="${h(p.low_at)}" aria-label="Warn when this many are left: ${h(p.title)}">` },
+      { key: 'do', cls: 'actions', html: (p) => `<button type="button" class="btn btn-sm" data-act="adjust" aria-label="Add or remove stock of ${h(p.title)}">Add or remove</button>` },
+    ],
+    prices: [
+      { key: 'title', label: 'Product', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => thing(p, [p.sku || 'no SKU', p.category].filter(Boolean).join(' · ')) },
+      { key: 'price', label: 'Price', num: true, sort: (p) => number(p.price) || null, first: 'desc', html: (p) => `${p.price ? h(rupees(p.price)) : '<span class="muted">none</span>'}${p.price_max && Number(p.price_max) > Number(p.price || 0) ? `<small>old range up to ${h(rupees(p.price_max))}</small>` : ''}` },
+      { key: 'gst', label: 'GST', num: true, sort: (p) => number(p.gst_rate), html: (p) => (p.gst_rate === null ? '<span class="muted">none</span>' : `${h(Number(p.gst_rate))}%`) },
+      { key: 'stock', label: 'Stock', num: true, sort: (p) => p.stock_qty, html: (p) => `<button type="button" class="btn btn-sm btn-ghost" data-act="stock" aria-label="Change stock of ${h(p.title)}">${p.stock_qty === null ? '<span class="muted">not counted</span>' : h(p.stock_qty)}</button>` },
+      { key: 'online', label: 'Online', html: (p) => `${p.buyable ? badge('Pay online', 'badge-emerald') : p.stock_qty === 0 ? badge('Sold out', 'badge-ghost') : badge('You confirm', 'badge-blue')} ${p.rental_enabled ? badge('Rent', 'badge-blue') : ''}` },
+      { key: 'check', label: 'To fill in', cls: 'small dt-extra', html: (p) => (p.needs.length ? `<span class="muted">${h(p.needs.map((n, i) => (i ? NEEDS[n].replace(/^[A-Z]/, (c) => c.toLowerCase()) : NEEDS[n])).join(', '))}</span>` : 'Complete') },
+      { key: 'do', cls: 'actions', html: (p) => `<button type="button" class="btn btn-sm" data-open aria-label="Edit ${h(p.title)}">Edit</button>` },
+    ],
+  };
 
   /* ---------------- pure renderers (tested) ---------------- */
   const R = {
@@ -34,12 +103,8 @@
       return `<section class="notice-banner is-accent" aria-label="Orders that need action"><div class="notice-banner-body"><strong>${list.length} ${list.length === 1 ? 'order needs' : 'orders need'} action</strong>
         <ul class="list">${list.map((n) => `<li><a href="#order/${encodeURIComponent(n.id)}"><strong>${h(n.id)}</strong></a> <span>${h(n.buyer_name)}</span> ${orderBadge(n.status)} <span class="muted small">${h((n.reasons || []).join(' · '))}</span></li>`).join('')}</ul></div></section>`;
     },
-    orderRows(orders) {
-      if (!orders.length) return empty('No orders match');
-      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Order</th><th>Buyer</th><th>Status</th><th class="num">Total</th><th>Placed</th><th>Invoice</th></tr></thead><tbody>${orders.map((o) => `
-        <tr class="is-link" data-id="${h(o.id)}"><td class="title-cell"><a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${[o.item_count ? `${o.item_count} ${o.item_count === 1 ? 'item' : 'items'}` : '', o.rental_count ? `${o.rental_count} ${o.rental_count === 1 ? 'rental' : 'rentals'}` : ''].filter(Boolean).join(', ')}</small></td>
-        <td data-label="Buyer">${h(o.buyer_name)}<small class="muted"> ${h(o.buyer_phone)}</small></td><td data-label="Status">${orderBadge(o.status, o.review)}</td><td class="num" data-label="Total">${o.price_open ? '<span class="muted">price needed</span>' : h(rs(o.total_paise + Number(o.rental_paise || 0)))}${o.to_confirm && o.paid_at === null && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status) ? '<small class="muted">not paid yet</small>' : ''}</td><td class="small" data-label="Placed">${h(day(o.created_at))}</td><td class="small" data-label="Invoice">${h(o.invoice_number || 'none')}</td></tr>`).join('')}</tbody></table></div>`;
-    },
+    orderRows: (orders) => window.AdminTable.html(COLS.orders, orders),
+    rentalRows: (list) => window.AdminTable.html(COLS.rentals, list),
     orderDetail(d) {
       const o = d.order;
       const priceOpen = d.items.some((i) => i.unit_price_paise === null);
@@ -81,22 +146,6 @@
       if (!moves.length) return '<p class="muted">Nothing yet.</p>';
       return `<table class="table"><thead><tr><th>When</th><th>Product</th><th class="num">Change</th><th>Why</th></tr></thead><tbody>${moves.map((m) => `<tr><td class="small">${h(day(m.created_at))}</td><td>${h(m.title || m.product_id)}</td><td class="num">${m.change > 0 ? '+' : ''}${h(m.change)}</td><td class="small">${h(m.admin_note || { order_hold: 'Ordered', order_confirm: 'Ordered', order_cancelled: 'Order cancelled' }[m.reason] || String(m.reason).replace(/_/g, ' '))}${m.order_id ? ` · <a href="#order/${encodeURIComponent(m.order_id)}">${h(m.order_id)}</a>` : ''}</td></tr>`).join('')}</tbody></table>`;
     },
-    stockRows(products) {
-      if (!products.length) return empty('No products match');
-      const STATE = { out: ['Out of stock', 'badge-accent'], low: ['Running low', 'badge-amber'], ok: ['In stock', 'badge-emerald'], uncounted: ['Not counted', 'badge-ghost'] };
-      return `<div class="table-card"><table class="table stack shop-table stock-table"><thead><tr><th>Product</th><th>Status</th><th class="num">In stock</th><th class="num">Warn at</th><th></th></tr></thead><tbody>${products.map((p) => `
-        <tr data-id="${h(p.id)}" class="is-${h(p.state)}"><td class="title-cell">${h(p.title)}<small>${h([p.sku, p.category, p.is_visible ? '' : 'hidden'].filter(Boolean).join(' · '))}</small></td>
-        <td data-label="Status">${badge(...STATE[p.state])}${p.waiting ? `<small class="muted">${h(p.waiting)} held for orders to approve</small>` : ''}</td>
-        <td class="num" data-label="In stock"><input class="input" type="number" min="0" step="1" inputmode="numeric" data-count value="${p.stock_qty === null ? '' : h(p.stock_qty)}" placeholder="Count" aria-label="In stock: ${h(p.title)}"></td>
-        <td class="num" data-label="Warn at"><input class="input" type="number" min="0" step="1" inputmode="numeric" data-level value="${p.low_stock_at === null ? '' : h(p.low_stock_at)}" placeholder="${h(p.low_at)}" aria-label="Warn when this many are left: ${h(p.title)}"></td>
-        <td class="actions"><button class="btn btn-sm" data-adjust>Add or remove</button></td></tr>`).join('')}</tbody></table></div>`;
-    },
-    rentalRows(list) {
-      if (!list.length) return empty('No rentals match');
-      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Equipment</th><th>Customer</th><th>Dates</th><th>Status</th></tr></thead><tbody>${list.map((r) => `
-        <tr class="is-link" data-id="${h(r.id)}"><td class="title-cell">${h(r.product_title || r.product_id)}<small>${h(r.qty)} ${r.qty === 1 ? 'unit' : 'units'}</small></td><td data-label="Customer">${h(r.buyer_name)}<small class="muted"> ${h(r.buyer_phone || '')}</small></td>
-        <td class="small" data-label="Dates">${h(dayOnly(r.from_date))} to ${h(dayOnly(r.to_date))}</td><td data-label="Status">${rentBadge(r.status)}</td></tr>`).join('')}</tbody></table></div>`;
-    },
     rentalDetail(d) {
       const r = d.rental;
       const row = (k, v) => (v === null || v === undefined || v === '' ? '' : `<tr><th scope="row">${h(k)}</th><td>${h(v)}</td></tr>`);
@@ -105,41 +154,9 @@
         ${row('Condition at handover', r.handover_condition)}${row('Condition at return', r.return_condition)}${row('Returned on', r.returned_on ? dayOnly(r.returned_on) : '')}
         ${r.status === 'returned' ? `${row('Late fee', rs(r.late_fee_paise))}${row('Damage', rs(r.damage_paise))}${row('Deposit to give back', rs(r.depositToReturnPaise))}${r.extraDuePaise ? row('Extra owed by customer', rs(r.extraDuePaise)) : ''}` : ''}</tbody></table>`;
     },
-    equipmentRows(products) {
-      if (!products.length) return empty('No rental equipment yet');
-      const state = (p) => (p.is_visible === false ? badge('Product hidden', 'badge-ghost') : p.rental_enabled && !p.rental_missing.length ? badge('Online booking', 'badge-emerald') : badge('Ask to rent', 'badge-amber'));
-      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Equipment</th><th class="num">Rent per day</th><th class="num">Deposit</th><th class="num">Units</th><th>On the website</th><th></th></tr></thead><tbody>${products.map((p) => `
-        <tr data-id="${h(p.id)}"><td class="title-cell">${h(p.title)}<small>${h(p.category || '')}</small></td>
-        <td class="num" data-label="Rent per day">${p.rent_per_day ? h(rupees(p.rent_per_day)) : '<span class="muted">none</span>'}</td>
-        <td class="num" data-label="Deposit">${p.rental_deposit === null ? '<span class="muted">not set</span>' : h(rupees(p.rental_deposit))}</td>
-        <td class="num" data-label="Units">${h(p.rental_units ?? 0)}</td>
-        <td data-label="On the website">${state(p)}${p.rental_missing.length ? `<small class="muted">Booking needs ${h(p.rental_missing.map((m) => m.text).join(', '))}</small>` : p.rental_enabled ? '' : '<small class="muted">Ready. Switch booking on in Edit.</small>'}</td>
-        <td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
-    },
-    offerRows(list) {
-      if (!list.length) return empty('No offers yet');
-      const STATE = { live: ['Live', 'badge-emerald'], scheduled: ['Starts later', 'badge-blue'], ended: ['Ended', 'badge-ghost'], used_up: ['Used up', 'badge-ghost'], off: ['Off', 'badge-ghost'] };
-      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Offer</th><th>Code</th><th>Status</th><th class="num">Used</th><th>On the website</th><th></th></tr></thead><tbody>${list.map((o) => `
-        <tr data-id="${h(o.id)}"><td class="title-cell">${h(o.name)}<small>${h(o.summary)}</small></td>
-        <td data-label="Code">${o.code ? h(o.code) : '<span class="muted">applies by itself</span>'}</td>
-        <td data-label="Status">${badge(...STATE[o.state])}</td>
-        <td class="num" data-label="Used">${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}${o.given_paise ? `<small class="muted">${h(rs(o.given_paise))} off ${h(rs(o.earned_paise + o.given_paise))}</small>` : ''}</td>
-        <td class="small" data-label="On the website">${o.on_strip ? 'Showing at the top of every page' : o.show_strip && o.state === 'live' ? '<span class="muted">Not showing: the shop is closed, nothing is open for booking, or a newer offer is showing</span>' : '<span class="muted">No</span>'}</td>
-        <td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
-    },
     auditRows(rows) {
       if (!rows.length) return '<p class="muted">No changes recorded yet.</p>';
       return `<table class="table"><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>${rows.map((a) => `<tr><td class="small">${h(day(a.created_at))}</td><td class="small">${h(a.actor)}</td><td class="small">${h(String(a.action).replace(/_/g, ' '))}${a.target_id ? ` · ${h(a.target_id)}` : ''}</td></tr>`).join('')}</tbody></table>`;
-    },
-    productRows(products) {
-      if (!products.length) return empty('No products match');
-      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Product</th><th class="num">Price</th><th>GST</th><th class="num">Stock</th><th>Online</th><th>Check</th><th></th></tr></thead><tbody>${products.map((p) => `
-        <tr data-id="${h(p.id)}"><td class="title-cell">${h(p.title)}<small>${h(p.sku || 'no SKU')} · ${h(p.category || '')}</small></td>
-        <td class="num" data-label="Price">${p.price ? h(rupees(p.price)) : '<span class="muted">none</span>'}${p.price_max && Number(p.price_max) > Number(p.price || 0) ? `<small class="muted">old range up to ${h(rupees(p.price_max))}</small>` : ''}</td>
-        <td data-label="GST">${p.gst_rate === null ? '<span class="muted">none</span>' : `${h(Number(p.gst_rate))}%`}</td>
-        <td class="num" data-label="Stock">${p.stock_qty === null ? '<span class="muted">not tracked</span>' : h(p.stock_qty)} <button class="btn btn-sm btn-ghost" data-stock aria-label="Change stock of ${h(p.title)}">Change</button></td>
-        <td data-label="Online">${p.buyable ? badge('Pay online', 'badge-emerald') : p.stock_qty === 0 ? badge('Sold out', 'badge-ghost') : badge('You confirm', 'badge-blue')} ${p.rental_enabled ? badge('Rent', 'badge-blue') : ''}</td>
-        <td data-label="Check">${p.needs.map((n) => badge(NEEDS[n], 'badge-amber')).join(' ') || 'nothing'}</td><td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
     },
   };
   window.AdminShopRender = R;
@@ -150,34 +167,22 @@
   const views = window.Admin.views;
   const val = (root, sel) => root.querySelector(sel).value;
   const tabs = (items, active) => `<div class="tabs" role="tablist">${items.map(([id, label]) => `<button type="button" role="tab" data-tab="${h(id)}" aria-selected="${id === active}">${h(label)}</button>`).join('')}</div>`;
-  const pager = (total, page, size) => (total > size ? `<div class="toolbar-row"><button class="btn" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>Previous</button><span class="muted small">Page ${page} of ${Math.ceil(total / size)}</span><button class="btn" data-page="${page + 1}" ${page * size >= total ? 'disabled' : ''}>Next</button></div>` : '');
   const run = async (btn, fn, done) => { try { await busy(btn, fn); if (done) done(); } catch (err) { toastError(err); } };
 
   /* Products */
   views.shopproducts = async (el) => {
     setHeader('Shop prices');
-    let attention = ''; let q = '';
-    el.innerHTML = `<p class="page-lead">Prices, tax details and the online sale and rental switches. <strong>Prices include GST.</strong></p>
-      <div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Search name or SKU" aria-label="Search products"></div>
-      <select class="select toolbar-select-wrap" data-attn aria-label="Filter"></select><span class="toolbar-count" data-count></span></div><div data-list>${skeletonRows(5)}</div>`;
-    const list = $('[data-list]', el);
-    let data = { products: [], counts: {} };
-    const load = async () => {
-      data = (await api('GET', `shop-products?attention=${encodeURIComponent(attention)}&q=${encodeURIComponent(q)}`)).data;
-      $('[data-attn]', el).innerHTML = `<option value="">All products</option><option value="any">Needs attention (${h(data.counts.any)})</option>${Object.entries(NEEDS).map(([k, l]) => `<option value="${k}">${h(l)} (${h(data.counts[k])})</option>`).join('')}`;
-      $('[data-attn]', el).value = attention;
-      $('[data-count]', el).textContent = `${data.products.length} of ${data.total}`;
-      list.innerHTML = R.productRows(data.products);
-    };
-    await load();
-    $('[data-attn]', el).onchange = (e) => { attention = e.target.value; load().catch(toastError); };
-    $('[data-search]', el).addEventListener('input', debounce((e) => { q = e.target.value; load().catch(toastError); }, 250));
-    list.addEventListener('click', (e) => {
-      const tr = e.target.closest('tr[data-id]'); if (!tr) return;
-      const p = data.products.find((x) => x.id === tr.dataset.id);
-      if (e.target.closest('[data-stock]')) stockDialog(p, load);
-      else if (e.target.closest('[data-edit]')) productDialog(p, load);
+    el.innerHTML = '<p class="page-lead">Prices, tax details and the online sale and rental switches. <strong>Prices include GST.</strong></p><div data-list></div>';
+    let counts = {};
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['product', 'products'], columns: COLS.prices, name: (p) => p.title,
+      load: async () => { const { data } = await api('GET', 'shop-products'); counts = data.counts; return data.products; },
+      search: { placeholder: 'Name or SKU', label: 'Search products', text: (p) => `${p.title} ${p.sku || ''} ${p.brand || ''} ${p.category || ''}` },
+      filters: [{ key: 'needs', label: 'Show', options: () => [['', 'All products'], ['any', `Something to fill in (${counts.any})`], ...Object.entries(NEEDS).map(([k, l]) => [k, `${l} (${counts[k]})`])], test: (p, v) => (v === 'any' ? p.needs.length > 0 : p.needs.includes(v)) }],
+      open: (p) => productDialog(p, reload), actions: { stock: (p) => stockDialog(p, reload) },
     });
+    const reload = () => table.load().catch(toastError);
+    await table.load();
   };
 
   async function productDialog(p, done) {
@@ -238,69 +243,54 @@
 
   views.stock = async (el, [first = '']) => {
     setHeader('Inventory');
-    const FILTERS = [['', 'All products'], ['alerts', 'Low or out of stock'], ['uncounted', 'Not counted yet'], ['ok', 'In stock']];
     el.innerHTML = `<p class="page-lead">Type how many you have of each product. Every order takes its units off by itself, and a cancelled order puts them back. A product at 0 shows as sold out. One that is not counted can always be ordered.</p>
-      <div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Product name or SKU" aria-label="Find a product"></div>
-      <select class="select toolbar-select-wrap" data-filter aria-label="Show">${FILTERS.map(([v, l]) => `<option value="${v}"${v === first ? ' selected' : ''}>${l}</option>`).join('')}</select><span class="toolbar-count" data-n></span></div>
-      <div data-list>${skeletonRows(6)}</div><details class="card stock-history"><summary>Stock history</summary><div class="card-body" data-moves></div></details>`;
-    let all = [];
-    const draw = () => {
-      const words = val(el, '[data-search]').toLowerCase().split(/\s+/).filter(Boolean); const f = val(el, '[data-filter]');
-      const list = all.filter((p) => (!f || (f === 'alerts' ? ['low', 'out'].includes(p.state) : p.state === f)) && words.every((w) => `${p.title} ${p.sku || ''}`.toLowerCase().includes(w)));
-      $('[data-list]', el).innerHTML = R.stockRows(list);
-      $('[data-n]', el).textContent = `${list.length} ${list.length === 1 ? 'product' : 'products'}`;
-    };
-    const load = async () => {
-      all = (await api('GET', 'shop-stock')).data.products;
-      draw();
-      if ($('.stock-history', el).open) await moves();
-    };
+      <div data-list></div><details class="card stock-history"><summary>Stock history</summary><div class="card-body" data-moves></div></details>`;
+    const history = $('.stock-history', el);
     const moves = async () => { $('[data-moves]', el).innerHTML = R.moveRows((await api('GET', 'shop-stock?view=moves')).data); };
-    const saved = () => { window.dispatchEvent(new Event('medico:counts')); return load().catch(toastError); };
-    await load();
-    $('.stock-history', el).addEventListener('toggle', (e) => { if (e.target.open) moves().catch(toastError); });
-    $('[data-search]', el).addEventListener('input', debounce(draw, 150));
-    $('[data-filter]', el).onchange = draw;
-    // Typing a number saves it. The row is updated in place, so the next field keeps the focus while counting a shelf.
+    const fetchAll = async () => (await api('GET', 'shop-stock')).data.products;
+    const tally = (all, state) => all.filter((p) => state.includes(p.state)).length;
+    // All products on one page: a shelf is counted from top to bottom in one go
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['product', 'products'], columns: COLS.stock, pageSize: 0, name: (p) => p.title, rowClass: (p) => `is-${p.state}`, load: fetchAll,
+      search: { placeholder: 'Name or SKU', label: 'Find a product', text: (p) => `${p.title} ${p.sku || ''}` },
+      filters: [{ key: 'state', label: 'Show', value: first, options: (all) => [['', 'All products'], ['alerts', `Low or out of stock (${tally(all, ['low', 'out'])})`], ['uncounted', `Not counted yet (${tally(all, ['uncounted'])})`], ['ok', `In stock (${tally(all, ['ok'])})`]], test: (p, v) => (v === 'alerts' ? ['low', 'out'].includes(p.state) : p.state === v) }],
+      actions: { adjust: (p) => stockDialog(p, saved) },
+    });
+    const saved = async () => { window.dispatchEvent(new Event('medico:counts')); try { await table.load(); if (history.open) await moves(); } catch (err) { toastError(err); } };
+    await table.load();
+    history.addEventListener('toggle', () => { if (history.open) moves().catch(toastError); });
+    // Typing a number saves it. Only that row's status changes, so the next field keeps the focus while counting a shelf.
     el.addEventListener('change', async (e) => {
       const input = e.target.closest('[data-count], [data-level]'); if (!input) return;
-      const tr = input.closest('tr'); const p = all.find((x) => x.id === tr.dataset.id);
+      const { id } = input.closest('tr').dataset; const p = table.rows().find((x) => x.id === id);
       const count = input.hasAttribute('data-count');
       const put = (v) => { input.value = v === null ? '' : v; };
       if (count && input.value.trim() === '') { put(p.stock_qty); return; }
       try {
-        await api('POST', 'shop-stock', count ? { productId: p.id, mode: 'set', counted: Number(input.value), expected: p.stock_qty, reason: 'Counted' } : { productId: p.id, mode: 'level', level: input.value });
-        all = (await api('GET', 'shop-stock')).data.products;
-        const now = document.createElement('tbody'); now.innerHTML = $('tbody', Object.assign(document.createElement('div'), { innerHTML: R.stockRows([all.find((x) => x.id === p.id)]) })).innerHTML;
-        tr.className = now.firstElementChild.className; tr.cells[1].innerHTML = now.firstElementChild.cells[1].innerHTML;
+        await api('POST', 'shop-stock', count ? { productId: id, mode: 'set', counted: Number(input.value), expected: p.stock_qty, reason: 'Counted' } : { productId: id, mode: 'level', level: input.value });
+        table.patch((await fetchAll()).find((x) => x.id === id));
         window.dispatchEvent(new Event('medico:counts')); toast('Saved');
-      } catch (err) { put(count ? p.stock_qty : p.low_stock_at); toastError(err); await load().catch(() => {}); }
+      } catch (err) { put(count ? p.stock_qty : p.low_stock_at); toastError(err); await table.load().catch(() => {}); }
     });
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-count], [data-level]')) e.target.blur(); });
-    el.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-id]'); if (tr && e.target.closest('[data-adjust]')) stockDialog(all.find((p) => p.id === tr.dataset.id), saved); });
   };
 
   /* Orders */
   views.orders = async (el, [first = '']) => {
     setHeader('Orders', '<button class="btn" data-export>Export for accountant</button>');
-    let status = first === 'review' ? 'review' : ''; let q = ''; let page = 1;
-    el.innerHTML = `<div data-action></div><div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Order number, name or phone" aria-label="Search orders"></div>
-      <select class="select toolbar-select-wrap" data-status aria-label="Status"><option value="">All orders</option><option value="review"${status ? ' selected' : ''}>Needs approval</option>${Object.entries(ORDER_LABEL).filter(([k]) => k !== 'placed').map(([k, l]) => `<option value="${k}">${h(l)}</option>`).join('')}</select><span class="toolbar-count" data-count></span></div>
-      <div data-list>${skeletonRows(5)}</div><div data-pager></div>`;
-    const load = async () => {
-      const d = (await api('GET', `shop-orders?status=${status}&q=${encodeURIComponent(q)}&page=${page}`)).data;
-      $('[data-action]', el).innerHTML = R.needsAction(d.needsAction);
-      $('[data-count]', el).textContent = `${d.total} ${d.total === 1 ? 'order' : 'orders'}`;
-      $('[data-list]', el).innerHTML = R.orderRows(d.orders);
-      $('[data-pager]', el).innerHTML = pager(d.total, d.page, d.pageSize);
-    };
-    await load();
-    $('[data-status]', el).onchange = (e) => { status = e.target.value; page = 1; load().catch(toastError); };
-    $('[data-search]', el).addEventListener('input', debounce((e) => { q = e.target.value; page = 1; load().catch(toastError); }, 250));
-    el.addEventListener('click', (e) => {
-      const pg = e.target.closest('[data-page]'); if (pg) { page = Number(pg.dataset.page); load().catch(toastError); return; }
-      const tr = e.target.closest('tr[data-id]'); if (tr && !e.target.closest('a')) location.hash = `order/${encodeURIComponent(tr.dataset.id)}`;
+    el.innerHTML = '<div data-action></div><div data-list></div>';
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['order', 'orders'], columns: COLS.orders, server: true, name: (o) => `order ${o.id}`, open: (o) => { location.hash = `order/${encodeURIComponent(o.id)}`; },
+      load: async ({ q, filters, page, sort, dir }) => {
+        const d = (await api('GET', `shop-orders?${new URLSearchParams({ status: filters.status, q, page, sort, dir })}`)).data;
+        if (page === 1) $('[data-action]', el).innerHTML = R.needsAction(d.needsAction);
+        return { rows: d.orders, total: d.total, pageSize: d.pageSize };
+      },
+      search: { placeholder: 'Order, name or phone', label: 'Search orders' },
+      filters: [{ key: 'status', label: 'Status', value: first === 'review' ? 'review' : '', options: [['', 'All orders'], ['review', 'Needs approval'], ...Object.entries(ORDER_LABEL).filter(([k]) => k !== 'placed')] }],
+      empty: ({ filtered }) => (filtered ? empty('No orders match') : `<div class="empty">${icon('orders')}<h3>No orders yet</h3><p>Orders from the website appear here, and wait for you to approve them.</p></div>`),
     });
+    await table.load();
     $('[data-export]').onclick = () => {
       const today = new Date().toISOString().slice(0, 10);
       const m = modal({ title: 'Export for the accountant', body: `<p class="muted">Paid orders in a date range (Indian time). Buyer name, GSTIN, state and amounts only: no phone or address.</p>
@@ -365,15 +355,16 @@
     const body = $('[data-body]', el);
     if (tab === 'equipment') {
       let all = [];
-      const load = async () => {
-        all = (await api('GET', 'shop-products')).data.products;
-        body.innerHTML = `<p class="page-lead">Everything here is on the Rental page of the website. "Online booking" items show the rent and go in the cart. "Ask to rent" items show no price, and customers send an enquiry.</p>${R.equipmentRows(all.filter((p) => Number(p.rent_per_day) > 0 && p.rental_units > 0 || p.rental_enabled))}`;
-      };
-      await load();
-      body.addEventListener('click', (e) => {
-        const tr = e.target.closest('tr[data-id]');
-        if (tr && e.target.closest('[data-edit]')) equipmentDialog(all.find((p) => p.id === tr.dataset.id), load);
+      const listed = (p) => (Number(p.rent_per_day) > 0 && p.rental_units > 0) || p.rental_enabled;
+      body.innerHTML = '<p class="page-lead">Everything here is on the Rental page of the website. "Online booking" items show the rent and go in the cart. "Ask to rent" items show no price, and customers send an enquiry.</p><div data-list></div>';
+      const table = window.AdminTable.mount($('[data-list]', body), {
+        noun: ['item', 'items'], columns: COLS.equipment, name: (p) => p.title,
+        load: async () => { all = (await api('GET', 'shop-products')).data.products; return all.filter(listed); },
+        search: { placeholder: 'Search equipment', label: 'Search equipment', text: (p) => `${p.title} ${p.category || ''}` },
+        open: (p) => equipmentDialog(p, load),
       });
+      const load = () => table.load().catch(toastError);
+      await table.load();
       $('[data-add]').onclick = () => {
         const rest = all.filter((p) => !(Number(p.rent_per_day) > 0 && p.rental_units > 0));
         const m = modal({ title: 'Add rental equipment', body: `<div class="field"><label for="a-p">Product</label><select class="select" id="a-p" data-pick>${rest.map((p) => `<option value="${h(p.id)}">${h(p.title)}</option>`).join('')}</select><span class="hint">Not in the list? Add it under Products first.</span></div>`,
@@ -387,21 +378,15 @@
       body.innerHTML = c.products.length ? c.products.map((p) => `<section class="card" style="margin-bottom:14px"><div class="card-head"><h3>${h(p.title)}</h3><span class="muted small">${h(p.units)} ${p.units === 1 ? 'unit' : 'units'} in the fleet</span></div><div class="card-body" style="overflow-x:auto"><table class="table"><thead><tr>${p.days.map((d) => `<th class="num">${h(d.day.slice(8))}</th>`).join('')}</tr></thead><tbody><tr>${p.days.map((d) => `<td class="num" title="${h(d.day)}: ${h(d.out)} out, ${h(d.booked)} booked">${d.out || d.booked ? `${d.out ? `<strong>${h(d.out)}</strong>` : ''}${d.booked ? `<span class="muted">+${h(d.booked)}</span>` : ''}` : '·'}</td>`).join('')}</tr></tbody></table><p class="muted small">From ${h(dayOnly(c.from))}. Bold = units out with customers, grey = confirmed and waiting.</p></div></section>`).join('') : empty('No rental equipment yet');
       return;
     }
-    let status = ''; let q = ''; let page = 1;
-    body.innerHTML = `<div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Customer or equipment" aria-label="Search rentals"></div>
-      <select class="select toolbar-select-wrap" data-status aria-label="Status"><option value="">All</option>${Object.entries(RENT_LABEL).map(([k, l]) => `<option value="${k}">${h(l)}</option>`).join('')}</select></div><div data-list></div><div data-pager></div>`;
-    const load = async () => {
-      const d = (await api('GET', `shop-rentals?status=${status}&q=${encodeURIComponent(q)}&page=${page}`)).data;
-      $('[data-list]', body).innerHTML = R.rentalRows(d.rentals);
-      $('[data-pager]', body).innerHTML = pager(d.total, d.page, d.pageSize);
-    };
-    await load();
-    $('[data-status]', body).onchange = (e) => { status = e.target.value; page = 1; load().catch(toastError); };
-    $('[data-search]', body).addEventListener('input', debounce((e) => { q = e.target.value; page = 1; load().catch(toastError); }, 250));
-    body.addEventListener('click', (e) => {
-      const pg = e.target.closest('[data-page]'); if (pg) { page = Number(pg.dataset.page); load().catch(toastError); return; }
-      const tr = e.target.closest('tr[data-id]'); if (tr) rentalDialog(tr.dataset.id, load);
+    const table = window.AdminTable.mount(body, {
+      noun: ['request', 'requests'], columns: COLS.rentals, server: true, name: (r) => r.product_title,
+      load: async ({ q, filters, page, sort, dir }) => { const d = (await api('GET', `shop-rentals?${new URLSearchParams({ status: filters.status, q, page, sort, dir })}`)).data; return { rows: d.rentals, total: d.total, pageSize: d.pageSize }; },
+      search: { placeholder: 'Customer or equipment', label: 'Search rentals' },
+      filters: [{ key: 'status', label: 'Status', options: [['', 'All requests'], ...Object.entries(RENT_LABEL)] }],
+      open: (r) => rentalDialog(r.id, () => table.load().catch(toastError)).catch(toastError),
+      empty: ({ filtered }) => (filtered ? empty('No rentals match') : `<div class="empty">${icon('rentals')}<h3>No rental requests yet</h3><p>Bookings from the Rental page appear here.</p></div>`),
     });
+    await table.load();
   };
 
   function equipmentDialog(p, done) {
@@ -450,12 +435,17 @@
   /* Offers */
   views.offers = async (el) => {
     setHeader('Offers', '<button class="btn btn-primary" data-add>New offer</button>');
-    el.innerHTML = `<p class="page-lead">Discounts for products, rentals or both. An offer without a code applies by itself. If two fit, the customer gets the better one, never both.</p><div data-list>${skeletonRows(3)}</div>`;
-    let list = [];
-    const load = async () => { list = (await api('GET', 'shop-offers')).data.offers; $('[data-list]', el).innerHTML = R.offerRows(list); };
-    await load();
+    el.innerHTML = '<p class="page-lead">Discounts for products, rentals or both. An offer without a code applies by itself. If two fit, the customer gets the better one, never both.</p><div data-list></div>';
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['offer', 'offers'], columns: COLS.offers, name: (o) => o.name,
+      load: async () => (await api('GET', 'shop-offers')).data.offers,
+      search: { placeholder: 'Name or code', label: 'Search offers', text: (o) => `${o.name} ${o.code || ''}` },
+      filters: [{ key: 'state', label: 'Status', options: [['', 'All offers'], ...Object.entries(OFFER_STATE).map(([k, [l]]) => [k, l])], test: (o, v) => o.state === v }],
+      open: (o) => offerDialog(o, load),
+    });
+    const load = () => table.load().catch(toastError);
+    await table.load();
     $('[data-add]').onclick = () => offerDialog(null, load);
-    el.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-id]'); if (tr && e.target.closest('[data-edit]')) offerDialog(list.find((o) => String(o.id) === tr.dataset.id), load); });
   };
 
   function offerDialog(offer, done) {

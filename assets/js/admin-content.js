@@ -16,82 +16,46 @@
       <div class="tabs" role="tablist">
         ${FILTERS.map(([f, l]) => `<button role="tab" aria-selected="${f === filter}" data-f="${f}">${l}<span class="tab-pill-count" data-c="${f}"></span></button>`).join('')}
       </div>
-      <div class="toolbar-row">
-        <div class="search-box-wrap">
-          ${icon('search')}
-          <input class="input" type="search" data-search placeholder="Search articles" aria-label="Search articles">
-        </div>
-        <select class="select toolbar-select-wrap" data-cat aria-label="Topic">
-          <option value="">All topics</option>
-          ${CATEGORIES.map((c) => `<option>${h(c)}</option>`).join('')}
-        </select>
-        <span class="toolbar-count" data-count></span>
-      </div>
-      <div data-list>${skeletonRows()}</div>`;
+      <div data-list></div>`;
     $$('[data-f]', el).forEach((b) => { b.onclick = () => { location.hash = `articles/${b.dataset.f}`; }; });
-    const { data } = await api('GET', 'posts');
-    const list = $('[data-list]', el);
-
-    const draw = () => {
-      for (const [f] of FILTERS) { const pill = $(`[data-c="${f}"]`, el); if (pill) pill.textContent = data.filter(MATCH[f]).length; }
-      const q = $('[data-search]', el).value.trim().toLowerCase();
-      const cat = $('[data-cat]', el).value;
-      const rows = data.filter((p) => MATCH[filter](p) && (!cat || p.category === cat) && (!q || `${p.title} ${p.excerpt} ${p.topic || ''}`.toLowerCase().includes(q)));
-      $('[data-count]', el).textContent = q || cat || filter !== 'all' ? `${rows.length} of ${data.length}` : window.Admin.plural(data.length, 'article');
-      if (!rows.length) {
-        list.innerHTML = !data.length
-          ? emptyState('articles', 'No articles yet', 'Articles help people find you on Google. Let the AI write a first draft, or write one yourself.', `<a class="btn btn-primary" href="#writer">${icon('writer')}Write with AI</a><a class="btn" href="#article/new">${icon('plus')}Write it myself</a>`)
-          : filter === 'review' && !q && !cat
-            ? emptyState('checkCircle', 'Nothing waiting for review', 'Every article has been checked. New AI drafts will show up here.', '<a class="btn" href="#articles">See all articles</a>')
-            : filter === 'draft' && !q && !cat
-              ? emptyState('articles', 'No drafts', 'Drafts are articles that are not on the website yet.', `<a class="btn btn-primary" href="#writer">${icon('writer')}Write with AI</a>`)
-              : emptyState('search', 'No articles match', 'Try another word, or pick a different tab.', '<a class="btn" href="#articles">Show all articles</a>');
-        return;
-      }
-      list.innerHTML = `<div class="table-card"><table class="table stack cards">
-        <thead><tr><th style="width:72px"><span class="visually-hidden">Picture</span></th><th>Article</th><th>Status</th><th>Date</th><th style="text-align:right"><span class="visually-hidden">Actions</span></th></tr></thead>
-        <tbody>${rows.map((p) => `
-          <tr class="is-link" data-id="${h(p.id)}">
-            <td class="cell-thumb"><img class="article-cover-thumb" src="${h(p.cover_image || '/images/blog-featured-icu.webp')}" alt="" loading="lazy"></td>
-            <td class="title-cell">
-              <a class="row-title" href="#article/${encodeURIComponent(p.id)}">${h(p.title || 'Untitled')}</a>
-              <small>${h(p.category || '')}${p.is_featured ? ' · Featured' : ''}${p.ai_generated ? ' · Written by AI' : ''}</small>
-            </td>
-            <td class="cell-status"><div class="row-tight">${statusBadge(p)}</div></td>
-            <td class="cell-date small muted">${h(fmtDate(p.published_at || p.created_at))}</td>
-            <td class="actions">
-              <button class="btn btn-sm" data-act="${p.status === 'published' ? 'unpublish' : 'publish'}">${p.status === 'published' ? 'Unpublish' : 'Publish'}</button>
-              ${p.status === 'published' ? `<a class="btn btn-sm btn-ghost btn-icon" href="/blog/${encodeURIComponent(p.slug)}" target="_blank" rel="noopener" aria-label="See it on the website">${icon('external')}</a>` : ''}
-              <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" aria-label="Delete ${h(p.title)}">${icon('trash')}</button>
-            </td>
-          </tr>`).join('')}</tbody></table></div>`;
-    };
-    draw();
-    $('[data-search]', el).addEventListener('input', debounce(draw, 150));
-    $('[data-cat]', el).addEventListener('change', draw);
-    list.addEventListener('click', async (e) => {
-      const tr = e.target.closest('tr[data-id]');
-      if (!tr) return;
-      const act = e.target.closest('[data-act]')?.dataset.act;
-      if (e.target.closest('a')) return;
-      const p = data.find((x) => x.id === tr.dataset.id);
-      if (!act) { location.hash = `article/${encodeURIComponent(p.id)}`; return; }
+    let data = [];
+    const link = (p) => `article/${encodeURIComponent(p.id)}`;
+    const COLS = [
+      { key: 'title', label: 'Article', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => `<div class="dt-who"><img class="article-cover-thumb" src="${h(p.cover_image || '/images/blog-featured-icu.webp')}" alt="" loading="lazy"><div><a class="row-title" href="#${link(p)}">${h(p.title || 'Untitled')}</a><small>${h(p.category || '')}${p.is_featured ? ' · Featured' : ''}${p.ai_generated ? ' · Written by AI' : ''}</small></div></div>` },
+      { key: 'status', label: 'Status', html: (p) => `<div class="row-tight">${statusBadge(p)}</div>` },
+      { key: 'date', label: 'Date', cls: 'small', sort: (p) => Date.parse(p.published_at || p.created_at), first: 'desc', text: (p) => fmtDate(p.published_at || p.created_at) },
+      { key: 'do', cls: 'actions', html: (p) => `<button type="button" class="btn btn-sm" data-act="${p.status === 'published' ? 'unpublish' : 'publish'}">${p.status === 'published' ? 'Unpublish' : 'Publish'}</button>${p.status === 'published' ? `<a class="btn btn-sm btn-ghost btn-icon" href="/blog/${encodeURIComponent(p.slug)}" target="_blank" rel="noopener" data-tip="See on the website" aria-label="See it on the website">${icon('external')}</a>` : ''}<button type="button" class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-tip="Delete" aria-label="Delete ${h(p.title)}">${icon('trash')}</button>` },
+    ];
+    const tabCounts = () => FILTERS.forEach(([f]) => { $(`[data-c="${f}"]`, el).textContent = data.filter(MATCH[f]).length; });
+    const setStatus = async (p, status) => {
+      if (status === 'published' && p.has_markers && !(await confirmBox('Some sentences still need checking', 'This article still has yellow markers where the AI was unsure. Visitors never see the markers, but the sentences behind them may not be backed up. Publish anyway?', { ok: 'Publish anyway' }))) return;
       try {
-        if (act === 'delete') {
-          if (!(await confirmBox('Delete this article?', `<strong>${h(p.title)}</strong> will be removed for good.${p.status === 'published' ? ' Anyone with the link will see "page not found". To take it off the website but keep it, use Unpublish instead.' : ''}`, { ok: 'Delete', danger: true }))) return;
-          data.splice(data.indexOf(p), 1); draw();
-          await api('DELETE', `posts?id=${encodeURIComponent(p.id)}`);
-          toast('Article deleted');
-        } else {
-          const status = act === 'publish' ? 'published' : 'draft';
-          if (status === 'published' && p.has_markers && !(await confirmBox('Some sentences still need checking', 'This article still has yellow markers where the AI was unsure. Visitors never see the markers, but the sentences behind them may not be backed up. Publish anyway?', { ok: 'Publish anyway' }))) return;
-          p.status = status; if (status === 'published' && !p.published_at) p.published_at = new Date().toISOString(); draw();
-          await api('PATCH', 'posts', { id: p.id, status });
-          toast(status === 'published' ? (p.ai_generated && !p.reviewed_at ? 'Published. Google will see it once you mark it as reviewed.' : 'Published. Live in about 5 minutes.') : 'Taken off the website. It is now a draft.');
-        }
+        await api('PATCH', 'posts', { id: p.id, status });
+        toast(status === 'published' ? (p.ai_generated && !p.reviewed_at ? 'Published. Google will see it once you mark it as reviewed.' : 'Published. Live in about 5 minutes.') : 'Taken off the website. It is now a draft.');
         window.Admin.invalidatePalette();
-      } catch (err) { toastError(err); views.articles(el, [filter]); }
+      } catch (err) { toastError(err); }
+      await table.load().catch(toastError);
+    };
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['article', 'articles'], columns: COLS, name: (p) => p.title,
+      load: async () => { data = (await api('GET', 'posts')).data; tabCounts(); return data.filter(MATCH[filter]); },
+      search: { placeholder: 'Search articles', label: 'Search articles', text: (p) => `${p.title} ${p.excerpt} ${p.topic || ''}` },
+      filters: [{ key: 'category', label: 'Topic', options: [['', 'All topics'], ...CATEGORIES.map((x) => [x, x])], test: (p, v) => p.category === v }],
+      open: (p) => { location.hash = link(p); },
+      actions: {
+        publish: (p) => setStatus(p, 'published'), unpublish: (p) => setStatus(p, 'draft'),
+        delete: async (p) => {
+          if (!(await confirmBox('Delete this article?', `<strong>${h(p.title)}</strong> will be removed for good.${p.status === 'published' ? ' Anyone with the link will see "page not found". To take it off the website but keep it, use Unpublish instead.' : ''}`, { ok: 'Delete', danger: true }))) return;
+          try { await api('DELETE', `posts?id=${encodeURIComponent(p.id)}`); toast('Article deleted'); window.Admin.invalidatePalette(); } catch (err) { toastError(err); }
+          await table.load().catch(toastError);
+        },
+      },
+      empty: ({ filtered }) => (filtered ? emptyState('search', 'No articles match', 'Try another word, or pick a different tab.', '<a class="btn" href="#articles">Show all articles</a>')
+        : !data.length ? emptyState('articles', 'No articles yet', 'Articles help people find you on Google. Let the AI write a first draft, or write one yourself.', `<a class="btn btn-primary" href="#writer">${icon('writer')}Write with AI</a><a class="btn" href="#article/new">${icon('plus')}Write it myself</a>`)
+          : filter === 'review' ? emptyState('checkCircle', 'Nothing waiting for review', 'Every article has been checked. New AI drafts will show up here.', '<a class="btn" href="#articles">See all articles</a>')
+            : emptyState('articles', 'No drafts', 'Drafts are articles that are not on the website yet.', `<a class="btn btn-primary" href="#writer">${icon('writer')}Write with AI</a>`)),
     });
+    await table.load();
   };
 
   /* ================= Article editor ================= */
@@ -854,57 +818,49 @@
   /* ================= Products ================= */
   views.products = async (el) => {
     setHeader('Products', `<a class="btn btn-primary" href="#product/new">${icon('plus')}<span class="desktop-only">Add product</span></a>`);
-    el.innerHTML = `
-      <p class="page-lead">The equipment shown in your online catalogue. Switch <strong>Shown</strong> off to hide a product without deleting it. Tap a product to change it.</p>
-      <div class="toolbar-row">
-        <div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Search by name or brand" aria-label="Search products"></div>
-        <select class="select toolbar-select-wrap" data-cat aria-label="Category"><option value="">All categories</option></select>
-        <span class="toolbar-count" data-product-count></span>
-      </div>
-      <div data-list>${skeletonRows()}</div>`;
-    const { data } = await api('GET', 'products');
-    const cats = [...new Set(data.map((p) => p.category).filter(Boolean))];
-    $('[data-cat]', el).insertAdjacentHTML('beforeend', cats.map((c) => `<option>${h(c)}</option>`).join(''));
-    const list = $('[data-list]', el);
-    const countEl = $('[data-product-count]', el);
-    const draw = () => {
-      const q = $('[data-search]', el).value.trim().toLowerCase();
-      const cat = $('[data-cat]', el).value;
-      const rows = data.filter((p) => (!cat || p.category === cat) && (!q || `${p.title} ${p.brand} ${p.description}`.toLowerCase().includes(q)));
-      countEl.textContent = q || cat ? `${rows.length} of ${data.length}` : `${window.Admin.plural(data.length, 'product')} · ${data.filter((p) => p.is_visible).length} shown`;
-      list.innerHTML = rows.length ? `<div class="table-card"><table class="table stack cards"><thead><tr><th style="width:60px"><span class="visually-hidden">Picture</span></th><th>Product</th><th>Category</th><th>Availability</th><th>Shown</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${rows.map((p) => `
-        <tr class="is-link" data-id="${h(p.id)}">
-          <td class="cell-thumb"><img class="thumb" src="${h(p.main_image || '/images/products/oxygen.webp')}" alt="" loading="lazy"></td>
-          <td class="title-cell"><a class="row-title" href="#product/${encodeURIComponent(p.id)}">${h(p.title)}</a><small class="truncate">${h(p.brand || '')}${p.brand && p.description ? ' · ' : ''}${h(p.description || '')}</small></td>
-          <td class="cell-date small">${h(p.category || 'General')}</td>
-          <td class="cell-status"><span class="chip${p.stock === 'In Stock' ? ' chip-solid' : ''}">${h(p.stock === 'In Stock' ? 'In stock' : p.stock || 'In stock')}</span></td>
-          <td class="cell-switch"><label class="switch"><input type="checkbox" data-visible ${p.is_visible ? 'checked' : ''} aria-label="Show ${h(p.title)} on the website"><span class="mobile-only">Shown on website</span></label></td>
-          <td class="actions"><a class="btn btn-sm btn-ghost btn-icon" href="/product/${encodeURIComponent(p.id)}" target="_blank" rel="noopener" aria-label="See it on the website">${icon('external')}</a><button class="btn btn-sm btn-ghost btn-icon btn-danger" data-del aria-label="Delete ${h(p.title)}">${icon('trash')}</button></td>
-        </tr>`).join('')}</tbody></table></div>`
-        : data.length ? emptyState('search', 'No products match', 'Try another word or category.', '<button class="btn" data-clear>Show all products</button>')
-          : emptyState('products', 'No products yet', 'Add the equipment you sell so customers can find it and ask for a quote.', `<a class="btn btn-primary" href="#product/new">${icon('plus')}Add your first product</a>`);
-    };
-    draw();
-    $('[data-search]', el).addEventListener('input', debounce(draw, 150));
-    $('[data-cat]', el).addEventListener('change', draw);
-    list.addEventListener('click', async (e) => {
-      if (e.target.closest('[data-clear]')) { $('[data-search]', el).value = ''; $('[data-cat]', el).value = ''; draw(); return; }
-      const tr = e.target.closest('tr[data-id]'); if (!tr || e.target.closest('a')) return;
-      const p = data.find((x) => x.id === tr.dataset.id);
-      if (e.target.closest('[data-visible]')) {
-        const prev = p.is_visible; p.is_visible = e.target.checked;
-        try { await api('PUT', 'products', { ...toProductBody(p), is_visible: p.is_visible }); toast(p.is_visible ? 'Shown on the website' : 'Hidden from the website'); draw(); } catch (err) { p.is_visible = prev; draw(); toastError(err); }
-        return;
-      }
-      if (e.target.closest('label.switch')) return;
-      if (e.target.closest('[data-del]')) {
-        if (!(await confirmBox('Delete this product?', `<strong>${h(p.title)}</strong> will be removed from your catalogue for good. To keep it for later, switch off <strong>Shown</strong> instead.`, { ok: 'Delete', danger: true }))) return;
-        data.splice(data.indexOf(p), 1); draw();
-        await api('DELETE', `products?id=${encodeURIComponent(p.id)}`).then(() => toast('Product deleted')).catch(toastError);
-        return;
-      }
-      location.hash = `product/${encodeURIComponent(p.id)}`;
+    el.innerHTML = '<p class="page-lead">The equipment shown in your online catalogue. Switch <strong>Shown</strong> off to hide a product without deleting it. Tap a product to change it.</p><div data-list></div>';
+    let data = [];
+    const link = (p) => `product/${encodeURIComponent(p.id)}`;
+    const COLS = [
+      { key: 'title', label: 'Product', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => `<div class="dt-who">${p.main_image ? `<img class="thumb" src="${h(p.main_image)}" alt="" loading="lazy">` : ''}<div><a class="row-title" href="#${link(p)}">${h(p.title)}</a><small>${h([p.brand, p.description].filter(Boolean).join(' · '))}</small></div></div>` },
+      { key: 'category', label: 'Category', cls: 'small', sort: (p) => p.category, text: (p) => p.category || 'General' },
+      { key: 'stock', label: 'Availability', html: (p) => `<span class="badge ${p.stock === 'In Stock' || !p.stock ? 'badge-emerald' : 'badge-ghost'}">${h(p.stock === 'In Stock' ? 'In stock' : p.stock || 'In stock')}</span>` },
+      { key: 'shown', label: 'Shown', sort: (p) => (p.is_visible ? 1 : 0), first: 'desc', html: (p) => `<label class="switch"><input type="checkbox" data-visible ${p.is_visible ? 'checked' : ''} aria-label="Show ${h(p.title)} on the website"></label>` },
+      { key: 'do', cls: 'actions', html: (p) => `<a class="btn btn-sm btn-ghost btn-icon" href="/product/${encodeURIComponent(p.id)}" target="_blank" rel="noopener" data-tip="See on the website" aria-label="See it on the website">${icon('external')}</a><button type="button" class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-tip="Delete" aria-label="Delete ${h(p.title)}">${icon('trash')}</button>` },
+    ];
+    const show = (p, on) => api('PUT', 'products', { ...toProductBody(p), is_visible: on });
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['product', 'products'], columns: COLS, name: (p) => p.title,
+      load: async () => { data = (await api('GET', 'products')).data; return data; },
+      search: { placeholder: 'Name or brand', label: 'Search products', text: (p) => `${p.title} ${p.brand} ${p.description}` },
+      filters: [
+        { key: 'category', label: 'Category', options: (all) => [['', 'All categories'], ...[...new Set(all.map((p) => p.category).filter(Boolean))].sort().map((x) => [x, x])], test: (p, v) => p.category === v },
+        { key: 'shown', label: 'Shown or hidden', options: (all) => [['', 'All products'], ['yes', `Shown (${all.filter((p) => p.is_visible).length})`], ['no', `Hidden (${all.filter((p) => !p.is_visible).length})`]], test: (p, v) => p.is_visible === (v === 'yes') },
+      ],
+      open: (p) => { location.hash = link(p); },
+      bulk: [{ act: 'show', label: 'Show on website' }, { act: 'hide', label: 'Hide' }],
+      onBulk: async (act, rows, btn) => {
+        const on = act === 'show'; let done = 0;
+        try { await busy(btn, async () => { for (const p of rows.filter((x) => x.is_visible !== on)) { await show(p, on); done += 1; } }); } catch (err) { toastError(err); }
+        toast(`${window.Admin.plural(done, 'product')} ${on ? 'shown on the website' : 'hidden from the website'}`);
+        await table.load().catch(toastError);
+      },
+      actions: {
+        delete: async (p) => {
+          if (!(await confirmBox('Delete this product?', `<strong>${h(p.title)}</strong> will be removed from your catalogue for good. To keep it for later, switch off <strong>Shown</strong> instead.`, { ok: 'Delete', danger: true }))) return;
+          await api('DELETE', `products?id=${encodeURIComponent(p.id)}`).then(() => toast('Product deleted')).catch(toastError);
+          await table.load().catch(toastError);
+        },
+      },
+      empty: ({ filtered }) => (filtered ? emptyState('search', 'No products match', 'Try another word or category.')
+        : emptyState('products', 'No products yet', 'Add the equipment you sell so customers can find it and ask for a quote.', `<a class="btn btn-primary" href="#product/new">${icon('plus')}Add your first product</a>`)),
     });
+    table.el.addEventListener('change', async (e) => {
+      if (!e.target.matches('[data-visible]')) return;
+      const p = data.find((x) => x.id === e.target.closest('tr').dataset.id); const on = e.target.checked;
+      try { await show(p, on); p.is_visible = on; toast(on ? 'Shown on the website' : 'Hidden from the website'); } catch (err) { e.target.checked = !on; toastError(err); }
+    });
+    await table.load();
   };
 
   const toProductBody = (p) => ({

@@ -503,6 +503,7 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'assets/js/admin-shop.js'), 'utf8');
     const ctx = { window: {}, console };
     vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'assets/js/admin-table.js'), 'utf8'), ctx);
     vm.runInContext(src, ctx);
     const R = ctx.window.AdminShopRender;
     assert.ok(R, 'render functions exported');
@@ -738,6 +739,17 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     const day = await stats({ metric: 'orders', period: 'day', date: '2026-03-09' });
     assert.strictEqual(day.points.length, 24); assert.strictEqual(day.points[23].n, 1); assert.strictEqual(day.total, 1);
     assert.strictEqual((await stats({ metric: 'orders', period: 'day', date: '2026-03-10' })).previous, 1);
+    // The period before comes point by point. A finished period is compared with all of it, the running one only up to this moment
+    const march = await stats({ metric: 'orders', period: 'month', date: '2026-03-31' });
+    assert.strictEqual(march.before.length, 28); assert.strictEqual(march.previousSame, march.previous);
+    const next = await stats({ metric: 'sales', period: 'week', date: '2026-03-18' });
+    assert.deepStrictEqual([next.before.slice(0, 2), next.previous, next.previousSame], [[1000, 300], 1300, 1300]);
+    const running = await stats({ metric: 'orders', period: 'day' });
+    const late = await paidOrder('o-1'); const early = await paidOrder('o-1');
+    const kolkata = (sql) => db.query(`UPDATE medico_orders SET paid_at = ((now() AT TIME ZONE 'Asia/Kolkata') - interval '1 day' ${sql}) AT TIME ZONE 'Asia/Kolkata' WHERE id = $1`, [sql.includes('+') ? late.id : early.id]);
+    await kolkata(`+ interval '1 second' * LEAST(60, extract(epoch FROM (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') + interval '1 day' - (now() AT TIME ZONE 'Asia/Kolkata'))) / 2)`); await kolkata('');
+    const after = await stats({ metric: 'orders', period: 'day' });
+    assert.strictEqual(after.previous - running.previous, 2); assert.strictEqual(after.previousSame - running.previousSame, 1);
     assert.strictEqual((await stats({ metric: 'orders', period: 'month', date: '2026-03-31' })).points.length, 31);
     assert.strictEqual((await stats({ metric: 'enquiries', period: 'week' })).current, true);
     for (const qs of ['?metric=toString&period=day', '?metric=sales&period=year', '?metric=sales&period=day&date=2026-02-30', '?metric=sales&period=day&date=2999-01-01', "?metric=sales&period=day&date=x'--"]) await rejected(call('GET', 'stats', undefined, { qs }), 400);
@@ -752,6 +764,30 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     const file = async (kind) => (await call('GET', 'shop-export', undefined, { qs: `?from=${today}&to=${today}&kind=${kind}` })).text.split('\r\n').find((l) => l.includes(o.id));
     assert.match(await file('items'), /,1120\.00,112\.00,1008\.00,900\.00,108\.00$/);
     assert.match(await file('orders'), /,112\.00,Winter offer \(W\),/);
+  });
+  await test('orders and rentals: a clicked column sorts across pages, an unknown one is ignored', async () => {
+    const ids = [];
+    for (let i = 0; i < 27; i++) {
+      const [o] = await db.query(`INSERT INTO medico_orders (token_hash, status, buyer_name, buyer_phone, address_line1, city, state, pincode, subtotal_paise, total_paise, to_confirm)
+        VALUES ('x', 'delivered', $1, '9700000000', 'a', 'Srinagar', 'Jammu and Kashmir', '190008', $2, $2, TRUE) RETURNING id`, [`Sort ${String(i).padStart(2, '0')}`, (i + 1) * 100]);
+      ids.push(o.id);
+    }
+    const list = async (page, sort, dir) => (await okData(call('GET', 'shop-orders', undefined, { qs: `?q=Sort&page=${page}&sort=${encodeURIComponent(sort)}&dir=${dir}` }))).orders;
+    const both = async (sort, dir) => [...await list(1, sort, dir), ...await list(2, sort, dir)].map((o) => o.id);
+    assert.deepStrictEqual(await both('total', 'asc'), ids);
+    assert.deepStrictEqual(await both('buyer', 'desc'), [...ids].reverse());
+    const usual = await both('', '');
+    for (const bad of ['constructor', 'o.id; DROP TABLE medico_orders', "x'--"]) assert.deepStrictEqual(await both(bad, 'asc'), usual);
+    for (const sort of ['equipment', 'customer', 'dates', 'rent', 'toString']) await okData(call('GET', 'shop-rentals', undefined, { qs: `?sort=${sort}&dir=desc` }));
+  });
+  await test('admin table: words, numbers and empty cells sort, and long page lists are shortened', async () => {
+    const ctx = { window: {} }; vm.createContext(ctx); vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'assets/js/admin-table.js'), 'utf8'), ctx);
+    const { sorted, pageList, html } = ctx.window.AdminTable; const col = { sort: (r) => r.v };
+    const by = (list, dir) => [...sorted(list.map((v) => ({ v })), col, dir)].map((r) => r.v);
+    assert.deepStrictEqual(by([10, null, 9, 0], 'asc'), [0, 9, 10, null]); assert.deepStrictEqual(by([10, null, 9, 0], 'desc'), [10, 9, 0, null]);
+    assert.deepStrictEqual(by(['b', '', 'A'], 'asc'), ['A', 'b', '']);
+    assert.deepStrictEqual([...pageList(5, 9)], [1, 0, 4, 5, 6, 0, 9]); assert.deepStrictEqual([...pageList(1, 2)], [1, 2]);
+    assert.ok(!/<b>|"><i/.test(html([{ key: 'a', label: 'A', text: (r) => r.a }], [{ id: '"><i', a: '<b>' }])), 'text cells and ids are escaped');
   });
   await test('existing public shop API still works against the admin-edited data', async () => {
     assert.strictEqual(typeof shopApi, 'function');

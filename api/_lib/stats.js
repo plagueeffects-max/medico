@@ -36,12 +36,16 @@ async function stats({ metric, period, date }) {
   const [before] = periodOf(period, iso(new Date(Date.parse(`${from}T00:00:00Z`) - DAY)));
   const step = period === 'day' ? '1 hour' : '1 day';
   const src = `WITH s AS (SELECT (x.at AT TIME ZONE 'Asia/Kolkata') AS at, x.v FROM (${SOURCES[metric]}) x)`;
-  const [points, [prev]] = await Promise.all([
-    query(`${src} SELECT to_char(b, 'YYYY-MM-DD"T"HH24:MI') AS at, COALESCE(sum(s.v), 0)::float8 AS n, b > (now() AT TIME ZONE 'Asia/Kolkata') AS ahead
-             FROM generate_series($1::timestamp, $2::timestamp - $3::interval, $3::interval) AS b LEFT JOIN s ON s.at >= b AND s.at < b + $3::interval GROUP BY b ORDER BY b`, [from, to, step]),
-    query(`${src} SELECT COALESCE(sum(v), 0)::float8 AS n FROM s WHERE at >= $1::timestamp AND at < $2::timestamp`, [before, from]),
+  const series = (a, b) => query(`${src} SELECT to_char(b, 'YYYY-MM-DD"T"HH24:MI') AS at, COALESCE(sum(s.v), 0)::float8 AS n, b > (now() AT TIME ZONE 'Asia/Kolkata') AS ahead
+             FROM generate_series($1::timestamp, $2::timestamp - $3::interval, $3::interval) AS b LEFT JOIN s ON s.at >= b AND s.at < b + $3::interval GROUP BY b ORDER BY b`, [a, b, step]);
+  const [points, earlier, [prev]] = await Promise.all([
+    series(from, to),
+    series(before, from),
+    // same: the period before, up to the same moment. A week that has just begun is not compared with a whole one.
+    query(`${src} SELECT COALESCE(sum(v), 0)::float8 AS n, COALESCE(sum(v) FILTER (WHERE at < $1::timestamp + ((now() AT TIME ZONE 'Asia/Kolkata') - $2::timestamp)), 0)::float8 AS same
+             FROM s WHERE at >= $1::timestamp AND at < $2::timestamp`, [before, from]),
   ]);
-  return { metric, period, from, last: iso(new Date(Date.parse(`${to}T00:00:00Z`) - DAY)), current: now >= from && now < to, points, total: points.reduce((a, p) => a + p.n, 0), previous: prev.n };
+  return { metric, period, from, last: iso(new Date(Date.parse(`${to}T00:00:00Z`) - DAY)), current: now >= from && now < to, points, total: points.reduce((a, p) => a + p.n, 0), previous: prev.n, previousSame: prev.same, before: earlier.map((p) => p.n) };
 }
 
 module.exports = { stats, periodOf };

@@ -56,6 +56,7 @@
   const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 
   Object.assign(ICONS, {
+    archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/>',
     more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
     chevronRight: '<path d="M9 6l6 6-6 6"/>',
     chevronLeft: '<path d="M15 6l-6 6 6 6"/>',
@@ -294,7 +295,9 @@
 
   // Sidebar: collapse (desktop) and drawer (phones, opened from "More")
   $$('[data-icon]').forEach((el) => { if (!el.querySelector('svg')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)); });
-  try { if (localStorage.getItem('medico_admin_collapsed') === '1') $('#app').classList.add('is-collapsed'); } catch { /* private mode */ }
+  // Starts collapsed on a narrow screen so the tables fit, until the person chooses
+  let saved = null; try { saved = localStorage.getItem('medico_admin_collapsed'); } catch { /* private mode */ }
+  if (saved === '1' || (saved === null && innerWidth <= 1160)) $('#app').classList.add('is-collapsed');
   $('#collapse').onclick = (e) => {
     e.preventDefault();
     const on = $('#app').classList.toggle('is-collapsed');
@@ -386,11 +389,11 @@
     const review = (p.ai_generated && !p.reviewed_at) || p.has_markers ? '<span class="chip chip-review">Needs review</span>' : '';
     return main + review;
   };
-  const waLink = (phone, name = '') => {
+  const waLink = (phone, name = '', about = 'replying to your enquiry') => {
     const d = String(phone || '').replace(/\D/g, '').replace(/^0+/, '');
     if (!d) return '';
     const num = d.length === 10 ? `91${d}` : d;
-    return `https://wa.me/${num}?text=${encodeURIComponent(`Hello${name ? ` ${name.split(' ')[0]}` : ''}, this is Medico Scientific Service Centre, replying to your enquiry.`)}`;
+    return `https://wa.me/${num}?text=${encodeURIComponent(`Hello${name ? ` ${name.split(' ')[0]}` : ''}, this is Medico Scientific Service Centre, ${about}.`)}`;
   };
 
   /** Fixed bar with Save / Discard that only shows while something is unsaved. */
@@ -406,10 +409,11 @@
   }
 
   /* ---------------- Charts ---------------- */
-  const CHARTS = [
-    { metric: 'sales', title: 'Sales', money: true, none: 'No sales', href: '#orders', tone: 'green' },
-    { metric: 'orders', title: 'Orders', tone: 'blue', one: 'order', many: 'orders', none: 'No orders', href: '#orders' },
-    { metric: 'rentals', title: 'Rentals', tone: 'amber', one: 'request', many: 'requests', none: 'No rental requests', href: '#rentals' },
+  const METRICS = [
+    { metric: 'sales', title: 'Sales', money: true, href: '#orders', open: 'orders' },
+    { metric: 'orders', title: 'Orders', one: 'order', many: 'orders', href: '#orders', open: 'orders' },
+    { metric: 'rentals', title: 'Rentals', one: 'rental', many: 'rentals', href: '#rentals', open: 'rentals' },
+    { metric: 'enquiries', title: 'Enquiries', one: 'enquiry', many: 'enquiries', href: '#inquiries/all', open: 'enquiries' },
   ];
   const PERIODS = { day: 'Day', week: 'Week', month: 'Month' };
   const utc = (s) => new Date(`${s.slice(0, 10)}T00:00:00Z`);
@@ -429,77 +433,134 @@
     return `${dateText(d.from, same ? { day: 'numeric' } : { day: 'numeric', month: 'short' })} to ${dateText(d.last, { day: 'numeric', month: 'short', year: 'numeric' })}`;
   }
 
-  function mountChart(box, c) {
-    let period = 'week'; let date = todayIst(); let seq = 0; let data = null;
-    const show = (n) => (c.money ? rupees(n) : plural(n, c.one, c.many));
-    box.innerHTML = `
-      <div class="chart-head"><h3><a href="${c.href}">${h(c.title)}</a></h3>
-        <select class="select" data-period aria-label="${h(c.title)}: show by">${Object.entries(PERIODS).map(([v, t]) => `<option value="${v}"${v === period ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
-      <div class="chart-sum" aria-live="polite"><strong data-total>&nbsp;</strong><span data-prev></span></div>
-      <div class="chart-plot" data-plot tabindex="0" role="group" aria-label="${h(c.title)} chart. Use the left and right arrow keys to read each bar."></div>
-      <div class="chart-foot">
-        <button class="btn btn-sm btn-icon" data-step="-1" aria-label="Earlier">${icon('chevronLeft')}</button>
-        <div class="chart-date" data-pick-host><span data-range>&nbsp;</span><input type="date" data-date min="2000-01-01" max="${todayIst()}" aria-label="${h(c.title)}: go to a date" data-no-clear></div>
-        <button class="btn btn-sm btn-icon" data-step="1" aria-label="Later">${icon('chevronRight')}</button>
-      </div>`;
-    const plot = $('[data-plot]', box);
-    const barName = (p) => (data.period === 'day' ? `${hourText(+p.at.slice(11, 13))} to ${hourText((+p.at.slice(11, 13) + 1) % 24)}` : dateText(p.at, { weekday: 'short', day: 'numeric', month: 'short' }));
-    const axisName = (p, i) => {
-      if (data.period === 'day') return i % 6 === 0 ? hourText(i) : '';
-      if (data.period === 'week') return dateText(p.at, { weekday: 'short' });
-      return i % 7 === 0 ? String(i + 1) : '';
+  /** A curve through the points that never swings past one, so a count is not drawn dipping below what it was. */
+  function smooth(p) {
+    const last = p.length - 1; if (last < 1) return '';
+    const slope = p.slice(0, -1).map((a, i) => (p[i + 1].y - a.y) / (p[i + 1].x - a.x));
+    const tan = p.map((_, i) => (i === 0 ? slope[0] : i === last ? slope[last - 1] : slope[i - 1] * slope[i] <= 0 ? 0 : (slope[i - 1] + slope[i]) / 2));
+    slope.forEach((m, i) => {
+      if (m === 0) { tan[i] = 0; tan[i + 1] = 0; return; }
+      const r = Math.hypot(tan[i] / m, tan[i + 1] / m);
+      if (r > 3) { tan[i] *= 3 / r; tan[i + 1] *= 3 / r; }
+    });
+    return p.slice(1).reduce((path, b, i) => { const a = p[i]; const t = (b.x - a.x) / 3; return `${path} C${(a.x + t).toFixed(2)} ${(a.y + tan[i] * t).toFixed(2)} ${(b.x - t).toFixed(2)} ${(b.y - tan[i + 1] * t).toFixed(2)} ${b.x.toFixed(2)} ${b.y.toFixed(2)}`; }, `M${p[0].x} ${p[0].y.toFixed(2)}`);
+  }
+
+  function mountActivity(root) {
+    let period = 'week'; let date = todayIst(); let seq = 0; let all = null; let on = null;
+    root.innerHTML = `
+      <div class="act-head"><h3>Activity</h3>
+        <div class="act-when"><select class="select" data-period aria-label="Show by">${Object.entries(PERIODS).map(([v, t]) => `<option value="${v}"${v === period ? ' selected' : ''}>${t}</option>`).join('')}</select>
+          <button class="btn btn-sm btn-icon" data-step="-1" aria-label="Earlier">${icon('chevronLeft')}</button>
+          <div class="chart-date" data-pick-host><span data-range>&nbsp;</span><input type="date" data-date min="2000-01-01" max="${todayIst()}" aria-label="Go to a date" data-no-clear></div>
+          <button class="btn btn-sm btn-icon" data-step="1" aria-label="Later">${icon('chevronRight')}</button></div></div>
+      <div class="act-strip" role="group" aria-label="Choose what the chart shows">${METRICS.map((m) => `<button type="button" class="act-cell" data-metric="${m.metric}" aria-pressed="false"><span class="act-label"><span>${h(m.title)}</span><small data-at></small></span><span class="act-value"><strong data-value>&nbsp;</strong><span data-delta></span></span><span class="act-spark" data-spark></span></button>`).join('')}</div>
+      <div class="act-chart" data-chart></div>`;
+    const panel = $('[data-chart]', root);
+    const show = (m, n) => (m.money ? rupees(n) : plural(n, m.one, m.many));
+    const short = (m, n) => (m.money ? rupees(n) : Number(n).toLocaleString('en-IN'));
+    const pointName = (d, i) => { const p = d.points[i]; const hour = +p.at.slice(11, 13); return d.period === 'day' ? `${hourText(hour)} to ${hourText((hour + 1) % 24)}` : dateText(p.at, { weekday: 'short', day: 'numeric', month: 'short' }); };
+    const axisName = (d, i) => (d.period === 'day' ? (i % 6 === 0 ? hourText(i) : '') : d.period === 'week' ? dateText(d.points[i].at, { weekday: 'short' }) : i % 7 === 0 ? String(i + 1) : '');
+    /** The change against the same stretch of the period before. Nothing to compare with: no chip. */
+    const delta = (d) => {
+      if (!d.previousSame) return '';
+      const n = Math.round(((d.total - d.previousSame) / d.previousSame) * 100);
+      return `<span class="badge ${n > 0 ? 'badge-emerald' : n < 0 ? 'badge-accent' : 'badge-soft'}" title="Against ${d.current ? 'the same point in ' : ''}the ${PERIODS[d.period].toLowerCase()} before">${n > 0 ? '+' : ''}${n.toLocaleString('en-IN')}%</span>`;
     };
-    function draw() {
-      const top = niceMax(Math.max(...data.points.map((p) => p.n)));
-      const mark = (n) => (c.money ? rupeesShort(n) : n);
-      const word = PERIODS[data.period].toLowerCase();
-      box.classList.toggle('is-empty', !data.total);
-      $('[data-total]', box).textContent = !data.total ? `${c.none} ${data.current ? `this ${word}` : `in this ${word}`}` : c.money ? rupees(data.total) : data.total;
-      $('[data-prev]', box).textContent = data.total || data.previous ? `${PERIODS[data.period]} before: ${c.money ? rupees(data.previous) : data.previous}` : '';
-      $('[data-range]', box).textContent = rangeText(data);
-      $('[data-step="1"]', box).disabled = data.current;
-      $('[data-date]', box).value = date;
-      const n = data.points.length;
-      plot.innerHTML = `<div class="chart-grid" aria-hidden="true"><span style="bottom:100%">${mark(top)}</span><span style="bottom:50%">${mark(top / 2)}</span><span style="bottom:0">0</span></div>
-        <div class="chart-bars" aria-hidden="true">${data.points.map((p, i) => `<div class="chart-col${i < n * 0.2 ? ' is-start' : i >= n * 0.8 ? ' is-end' : ''}"><i style="height:${p.n > 0 ? Math.max(1.5, (p.n / top) * 100).toFixed(2) : 0}%"></i>${p.ahead ? '' : `<span class="chart-tip" style="bottom:calc(${((p.n / top) * 100).toFixed(2)}% + 8px)"><b>${h(show(p.n))}</b>${h(barName(p))}</span>`}</div>`).join('')}</div>
-        <div class="chart-axis" aria-hidden="true">${data.points.map((p, i) => `<span>${h(axisName(p, i))}</span>`).join('')}</div>
-        <table class="visually-hidden"><caption>${h(c.title)}, ${h(rangeText(data))}</caption><tbody>${data.points.filter((p) => !p.ahead).map((p) => `<tr><th scope="row">${h(barName(p))}</th><td>${h(show(p.n))}</td></tr>`).join('')}</tbody></table>`;
+    /** Lines in a 100 by 100 box that stretches with its container. Points still to come are left out, not drawn as zero. */
+    const lines = (d, top) => {
+      const last = d.points.length - 1; const y = (n) => 100 - (Math.max(0, n) / top) * 100;
+      const now = d.points.map((p, i) => ({ x: (i / last) * 100, y: y(p.n), i })).filter((p) => !d.points[p.i].ahead);
+      return { now, before: d.before.slice(0, last + 1).map((n, i) => ({ x: (i / last) * 100, y: y(n) })) };
+    };
+    const area = (pts, id) => (pts.length > 1 ? `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".16"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path d="${smooth(pts)} L${pts.at(-1).x} 100 L0 100 Z" fill="url(#${id})"/><path class="act-line" d="${smooth(pts)}"/>` : '');
+    const dot = (p) => `<i class="act-dot" data-dot style="left:${p.x}%;top:${p.y}%"></i>`;
+    /** Which drawn point is nearest to the pointer. */
+    const near = (e, box, d, pts) => { const r = box.getBoundingClientRect(); return Math.min(pts.length - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * (d.points.length - 1)))); };
+    const move = (box, p) => { const el = $('[data-dot]', box); el.style.left = `${p.x}%`; el.style.top = `${p.y}%`; const c = $('[data-cursor]', box); if (c) c.style.left = `${p.x}%`; };
+
+    function drawStrip() {
+      const quiet = all.every((d) => !d.total && !d.previous);
+      root.classList.toggle('is-quiet', quiet);
+      METRICS.forEach((m, k) => {
+        const d = all[k]; const cell = $(`[data-metric="${m.metric}"]`, root); const spark = $('[data-spark]', cell);
+        const value = $('[data-value]', cell); const chip = $('[data-delta]', cell); const at = $('[data-at]', cell);
+        cell.setAttribute('aria-pressed', String(on === k));
+        const rest = () => { value.textContent = short(m, d.total); chip.innerHTML = delta(d); at.textContent = ''; };
+        rest();
+        const { now } = lines(d, Math.max(...d.points.map((p) => p.n), 1));
+        spark.innerHTML = d.total ? `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${area(now, `act-${m.metric}`)}</svg>${dot(now.at(-1))}` : '';
+        spark.onpointermove = !d.total ? null : (e) => { if (e.pointerType !== 'mouse') return; const i = near(e, spark, d, now); move(spark, now[i]); value.textContent = short(m, d.points[i].n); at.textContent = pointName(d, i); chip.innerHTML = ''; };
+        spark.onpointerleave = !d.total ? null : () => { move(spark, now.at(-1)); rest(); };
+      });
+    }
+    function drawChart() {
+      const m = METRICS[on]; const d = all[on]; const word = PERIODS[d.period].toLowerCase();
+      const empty = !d.total && !d.previous;
+      panel.classList.toggle('is-empty', empty);
+      const none = `No ${m.many || 'sales'} ${d.current ? (d.period === 'day' ? 'today' : `this ${word}`) : `in this ${word}`}`;
+      if (empty) { panel.innerHTML = `<p>${h(none)}. <a href="${m.href}">Open ${h(m.open)}</a></p>`; return; }
+      const top = niceMax(Math.max(...d.points.map((p) => p.n), ...d.before.slice(0, d.points.length)));
+      const { now, before } = lines(d, top); const mark = (n) => (m.money ? rupeesShort(n) : n); const last = d.points.length - 1;
+      panel.innerHTML = `<div class="act-sum"><div><span data-name></span><strong data-big></strong><small data-was></small></div>
+          <div class="act-key"><span class="is-now">This ${word}</span><span class="is-before">${PERIODS[d.period]} before</span><a href="${m.href}">Open ${h(m.open)}</a></div></div>
+        <div class="act-plot" data-plot tabindex="0" role="group" aria-label="${h(m.title)} chart. Use the left and right arrow keys to read each point.">
+          <div class="chart-grid" aria-hidden="true"><span style="bottom:100%">${mark(top)}</span><span style="bottom:50%">${mark(top / 2)}</span><span style="bottom:0">0</span></div>
+          <div class="act-lines" data-lines aria-hidden="true"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path class="act-before" d="${smooth(before)}"/>${area(now, 'act-main')}</svg><i class="act-cursor" data-cursor hidden></i>${dot(now.at(-1))}</div>
+          <div class="act-axis" aria-hidden="true">${d.points.map((p, i) => { const t = axisName(d, i); return t ? `<span class="${i === 0 ? 'is-start' : i === last ? 'is-end' : ''}" style="left:${(i / last) * 100}%">${h(t)}</span>` : ''; }).join('')}</div>
+          <div class="visually-hidden"><table><caption>${h(m.title)}, ${h(rangeText(d))}</caption><thead><tr><th>When</th><th>This ${word}</th><th>${PERIODS[d.period]} before</th></tr></thead><tbody>${now.map(({ i }) => `<tr><th scope="row">${h(pointName(d, i))}</th><td>${h(show(m, d.points[i].n))}</td><td>${d.before[i] === undefined ? '' : h(show(m, d.before[i]))}</td></tr>`).join('')}</tbody></table></div>
+        </div>`;
+      const box = $('[data-lines]', panel); const plot = $('[data-plot]', panel); let cur = -1;
+      const read = (i) => {
+        cur = i; const at = i >= 0;
+        $('[data-name]', panel).textContent = at ? pointName(d, i) : m.title;
+        $('[data-big]', panel).textContent = at ? show(m, d.points[i].n) : d.total ? show(m, d.total) : none;
+        $('[data-was]', panel).textContent = at ? (d.before[i] === undefined ? '' : `${short(m, d.before[i])} the ${word} before`) : d.current ? `${short(m, d.previousSame)} by this point in the ${word} before` : `${short(m, d.previous)} the ${word} before`;
+        $('[data-cursor]', box).hidden = !at;
+        move(box, now[at ? i : now.length - 1]);
+      };
+      read(-1);
+      box.onpointermove = (e) => read(near(e, box, d, now));
+      box.onpointerdown = box.onpointermove;
+      box.onpointerleave = () => read(-1);
+      plot.onblur = () => read(-1);
+      plot.onkeydown = (e) => {
+        if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        e.preventDefault();
+        read(e.key === 'ArrowRight' ? Math.min(now.length - 1, cur + 1) : cur < 0 ? now.length - 1 : Math.max(0, cur - 1));
+      };
     }
     async function load() {
       const mine = ++seq;
-      box.setAttribute('aria-busy', 'true');
+      root.setAttribute('aria-busy', 'true');
       try {
-        const r = await api('GET', `stats?metric=${c.metric}&period=${period}&date=${date}`);
-        if (mine !== seq || !box.isConnected) return;
-        data = r.data; draw();
+        const got = await Promise.all(METRICS.map((m) => api('GET', `stats?metric=${m.metric}&period=${period}&date=${date}`).then((r) => r.data)));
+        if (mine !== seq || !root.isConnected) return;
+        all = got;
+        if (on === null) on = Math.max(0, all.findIndex((d) => d.total)); // opens on something that has a line to show
+        const d = all[0];
+        $('[data-range]', root).textContent = rangeText(d);
+        $('[data-step="1"]', root).disabled = d.current;
+        $('[data-date]', root).value = date;
+        drawStrip(); drawChart();
       } catch (err) {
-        if (mine !== seq || !box.isConnected) return;
-        box.classList.remove('is-empty');
-        plot.innerHTML = `<div class="chart-fail"><span>${h(friendly(err.message))}</span><button class="btn btn-sm" data-again>Try again</button></div>`;
-        $('[data-again]', plot).onclick = load;
+        if (mine !== seq || !root.isConnected) return;
+        panel.classList.remove('is-empty');
+        panel.innerHTML = `<div class="chart-fail"><span>${h(friendly(err.message))}</span><button class="btn btn-sm" data-again>Try again</button></div>`;
+        $('[data-again]', panel).onclick = load;
       }
-      box.removeAttribute('aria-busy');
+      root.removeAttribute('aria-busy');
     }
-    $('[data-period]', box).onchange = (e) => { period = e.target.value; load(); };
-    $$('[data-step]', box).forEach((b) => { b.onclick = () => {
-      if (!data) return;
-      const next = b.dataset.step === '1' ? shiftDay(data.last, 1) : shiftDay(data.from, -1);
+    $('[data-period]', root).onchange = (e) => { period = e.target.value; load(); };
+    $$('[data-step]', root).forEach((b) => { b.onclick = () => {
+      if (!all) return;
+      const next = b.dataset.step === '1' ? shiftDay(all[0].last, 1) : shiftDay(all[0].from, -1);
       date = next > todayIst() ? todayIst() : next;
       load();
     }; });
     // Chrome opens the calendar only from its own icon, so open it from the whole range
-    $('[data-date]', box).onchange = (e) => { if (e.target.value && e.target.validity.valid) { date = e.target.value; load(); } };
-    // Arrow keys read the bars one by one, like moving the mouse over them
-    plot.onkeydown = (e) => {
-      if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-      const cols = $$('.chart-col', plot).filter((x) => $('.chart-tip', x));
-      if (!cols.length) return;
-      e.preventDefault();
-      const at = cols.findIndex((x) => x.classList.contains('is-on'));
-      const to = at < 0 ? (e.key === 'ArrowRight' ? 0 : cols.length - 1) : Math.min(cols.length - 1, Math.max(0, at + (e.key === 'ArrowRight' ? 1 : -1)));
-      cols.forEach((x, i) => x.classList.toggle('is-on', i === to));
-    };
-    plot.onblur = () => $$('.is-on', plot).forEach((x) => x.classList.remove('is-on'));
+    $('[data-date]', root).onchange = (e) => { if (e.target.value && e.target.validity.valid) { date = e.target.value; load(); } };
+    $$('[data-metric]', root).forEach((b, k) => { b.onclick = () => { if (!all) return; on = k; $$('[data-metric]', root).forEach((x, i) => x.setAttribute('aria-pressed', String(i === k))); drawChart(); }; });
     load();
   }
 
@@ -528,15 +589,15 @@
     el.innerHTML = `
       <div class="page-intro"><h2>${greet}</h2><p>${todos.length ? 'Waiting for you' : 'Nothing is waiting for you.'}</p></div>
       ${todos.length ? `<ul class="todo-list">${todos.map((t) => `<li><a class="tone-${t.tone}" href="${t.href}">${icon(t.icon)}<div><strong>${h(t.title)}</strong> <span>${h(t.text)}</span></div>${icon('chevronRight')}</a></li>`).join('')}</ul>` : ''}
-      <div class="chart-row">${CHARTS.map((c) => `<section class="card chart-card is-empty tone-${c.tone}" data-chart="${c.metric}"></section>`).join('')}</div>
+      <section class="card activity" data-activity></section>
       <div class="facts">
         <a href="#products"><strong>${d.products_live}</strong><span>${d.products_total - d.products_live ? `products shown, ${d.products_total - d.products_live} hidden` : 'products shown'}</span></a>
         <a href="#articles/live"><strong>${d.posts_live}</strong><span>articles live${d.posts_month ? `, ${d.posts_month} this month` : ''}</span></a>
         <a href="#media"><strong>${d.pictures}</strong><span>pictures, ${bytes(d.picture_bytes)}</span></a>
       </div>
       ${!d.ai && !hidden('ai') ? `<div class="notice" data-banner="ai">${icon('info')}<span><strong>The AI writer is not switched on.</strong> Ask your web developer to add the AI key. Everything else works normally.</span><button type="button" class="btn btn-ghost btn-icon btn-sm" data-dismiss="ai" aria-label="Hide this message">${icon('x')}</button></div>` : ''}
-    `;    CHARTS.forEach((c) => mountChart($(`[data-chart="${c.metric}"]`, el), c));
-
+    `;
+    mountActivity($('[data-activity]', el));
 
     $$('[data-dismiss]', el).forEach((btn) => {
       btn.onclick = () => { try { sessionStorage.setItem(`medico_dismiss_${btn.dataset.dismiss}`, '1'); } catch { /* private mode */ } btn.closest('[data-banner]').remove(); };
@@ -548,81 +609,69 @@
     setHeader('Enquiries');
     const TABS = [['new', 'New'], ['handled', 'Handled'], ['archived', 'Archived'], ['all', 'All']];
     el.innerHTML = `
-      <p class="page-lead">Messages people sent from the form on your website. Call or WhatsApp them, then tap <strong>Mark as handled</strong>.</p>
+      <p class="page-lead">Messages people sent from the form on your website. Call or WhatsApp them, then mark them as handled.</p>
       <div class="tabs" role="tablist">${TABS.map(([f, l]) => `<button role="tab" aria-selected="${f === filter}" data-f="${f}">${l}</button>`).join('')}</div>
-      <div class="toolbar-row"><div class="search-box-wrap">${icon('search')}<input class="input" type="search" data-search placeholder="Search name, phone or message" aria-label="Search enquiries"></div><span class="toolbar-count" data-count></span></div>
-      <div data-list>${skeletonRows(4)}</div>`;
+      <div data-list></div>`;
     $$('[data-f]', el).forEach((b) => { b.onclick = () => { location.hash = `inquiries/${b.dataset.f}`; }; });
-    const { data } = await api('GET', `inquiries${filter === 'all' ? '' : `?status=${filter}`}`);
-    const list = $('[data-list]', el);
-    const STATUS = { new: 'New', handled: 'Handled', archived: 'Archived' };
-    const draw = () => {
-      const q = $('[data-search]', el).value.trim().toLowerCase();
-      const rows = data.filter((i) => !q || [i.name, i.phone, i.email, i.message, i.organisation, i.interest].some((f) => f && f.toLowerCase().includes(q)));
-      $('[data-count]', el).textContent = q ? `${rows.length} of ${data.length}` : plural(data.length, 'enquiry', 'enquiries');
-      if (!rows.length) {
-        list.innerHTML = q ? emptyState('search', 'No matches', 'Try a different name or number.')
-          : filter === 'new' ? emptyState('checkCircle', 'No new enquiries', 'You have answered everyone. New messages from your website will appear here.', '<a class="btn" href="#inquiries/all">See all enquiries</a>')
-          : emptyState('inquiries', 'Nothing here yet', 'Enquiries you move here will show up in this list.', '<a class="btn" href="#inquiries/new">Back to new enquiries</a>');
-        return;
-      }
-      list.innerHTML = `<div class="enquiry-list">${rows.map((i) => `
-        <article class="enquiry" data-id="${h(i.id)}">
-          <header class="enquiry-head">
-            <div class="enquiry-who"><strong>${h(i.name)}</strong><span class="muted small">${h(ago(i.created_at))}${i.organisation ? ` · ${h(i.organisation)}` : ''}</span></div>
-            <span class="chip${i.status === 'new' ? ' chip-solid' : ''}">${STATUS[i.status] || h(i.status)}</span>
-          </header>
-          ${i.interest ? `<div class="enquiry-interest">${icon('products')}${h(i.interest)}</div>` : ''}
-          ${i.message ? `<p class="enquiry-msg">${h(i.message)}</p>` : ''}
+    const STATUS = { new: ['New', 'badge-amber'], handled: ['Handled', 'badge-emerald'], archived: ['Archived', 'badge-ghost'] };
+    const chip = (i) => `<span class="badge ${(STATUS[i.status] || [])[1] || ''}">${h((STATUS[i.status] || [i.status])[0])}</span>`;
+    const first = (name) => String(name || '').trim().slice(0, 1).toUpperCase();
+    const contact = (i, text) => `${i.phone ? `<a class="btn${text ? '' : ' btn-sm btn-icon'}" href="tel:${h(i.phone)}"${text ? '' : ' data-tip="Call"'} aria-label="Call ${h(i.name)}">${icon('phone')}${text ? 'Call' : ''}</a>` : ''}${waLink(i.phone, i.name) ? `<a class="btn${text ? '' : ' btn-sm btn-icon'}" href="${h(waLink(i.phone, i.name))}" target="_blank" rel="noopener"${text ? '' : ' data-tip="WhatsApp"'} aria-label="WhatsApp ${h(i.name)}">${icon('whatsapp')}${text ? 'WhatsApp' : ''}</a>` : ''}`;
+    const COLS = [
+      { key: 'name', label: 'From', title: true, cls: 'title-cell', sort: (i) => i.name, html: (i) => `<div class="dt-who"><span class="dt-face" aria-hidden="true">${h(first(i.name))}</span><div><button type="button" class="row-title" data-open>${h(i.name)}</button><small>${h(i.phone || i.email || '')}</small></div></div>` },
+      { key: 'message', label: 'Message', cls: 'dt-wide', html: (i) => `${i.interest ? `<strong>${h(i.interest)}</strong>` : ''}<span class="dt-clip">${h(i.message || (i.interest ? '' : 'No message'))}</span>${i.notes ? `<small>Your note: ${h(i.notes)}</small>` : ''}` },
+      ...(filter === 'all' ? [{ key: 'status', label: 'Status', html: chip }] : []),
+      { key: 'at', label: 'Received', cls: 'small', sort: (i) => Date.parse(i.created_at), first: 'desc', text: (i) => ago(i.created_at) },
+      { key: 'do', cls: 'actions', html: (i) => `${contact(i)}${i.status === 'new' ? '<button type="button" class="btn btn-sm" data-act="handled">Mark handled</button>' : '<button type="button" class="btn btn-sm" data-act="new">Move to new</button>'}<button type="button" class="btn btn-sm btn-icon btn-ghost" data-more data-tip="More" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${h(i.name)}">${icon('more')}</button>` },
+    ];
+    const recount = () => window.dispatchEvent(new Event('medico:counts'));
+    const reload = () => table.load().catch(toastError);
+    const setStatus = async (rows, status, btn) => {
+      const before = rows.map((i) => [i.id, i.status]);
+      const put = async (list) => { for (const [id, to] of list) await api('PATCH', 'inquiries', { id, status: to }); };
+      try {
+        await busy(btn, () => put(before.map(([id]) => [id, status])));
+        const n = rows.length > 1 ? `${rows.length} enquiries ` : '';
+        toast(`${n}${{ handled: n ? 'marked as handled' : 'Marked as handled', new: 'Moved back to new', archived: n ? 'archived' : 'Archived' }[status]}`, { action: 'Undo', onAction: async () => { try { await put(before); } catch (err) { toastError(err); } recount(); route(); } });
+      } catch (err) { toastError(err); }
+      recount(); await reload();
+    };
+    const note = async (i) => {
+      const m = modal({ title: `Note about ${i.name}`, body: `<label class="label" for="note-box" style="margin-bottom:6px">Only you can see this note.</label><textarea class="textarea" id="note-box" data-note rows="4" placeholder="e.g. Called on Monday, sending a quote">${h(i.notes || '')}</textarea>`, foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Save note</button>' });
+      $('[data-ok]', m.el).onclick = () => m.close($('[data-note]', m.el).value);
+      const text = await m.done;
+      if (typeof text !== 'string') return;
+      try { await api('PATCH', 'inquiries', { id: i.id, status: i.status, notes: text }); toast('Note saved'); } catch (err) { toastError(err); }
+      await reload();
+    };
+    const remove = async (i) => {
+      if (!(await confirmBox('Delete this enquiry?', `The enquiry from <strong>${h(i.name)}</strong> will be removed for good. To keep it out of the way instead, use Archive.`, { ok: 'Delete', danger: true }))) return;
+      try { await api('DELETE', `inquiries?id=${encodeURIComponent(i.id)}`); toast('Enquiry deleted'); } catch (err) { toastError(err); }
+      recount(); await reload();
+    };
+    const actions = { handled: (i, b) => setStatus([i], 'handled', b), new: (i, b) => setStatus([i], 'new', b), archived: (i, b) => setStatus([i], 'archived', b), note, delete: remove };
+    const more = (i) => [{ act: 'note', label: i.notes ? 'Edit note' : 'Add note', icon: 'edit' }, ...(i.status === 'archived' ? [] : [{ act: 'archived', label: 'Archive', icon: 'archive' }]), { act: 'delete', label: 'Delete', icon: 'trash', danger: true }];
+    const openOne = (i) => {
+      const m = modal({ title: i.name, body: `<div class="enquiry">
+          <div class="enquiry-contact">${chip(i)}<span class="muted">${h(fmtDate(i.created_at, true))}</span>${i.organisation ? `<span>${h(i.organisation)}</span>` : ''}</div>
+          ${i.interest ? `<div class="enquiry-interest">${icon('products')}${h(i.interest)}</div>` : ''}${i.message ? `<p class="enquiry-msg">${h(i.message)}</p>` : ''}
           <div class="enquiry-contact">${i.phone ? `<a href="tel:${h(i.phone)}">${h(i.phone)}</a>` : ''}${i.email ? `<a href="mailto:${h(i.email)}">${h(i.email)}</a>` : ''}${i.page ? `<span class="muted">Sent from ${h(i.page)}</span>` : ''}</div>
           ${i.notes ? `<div class="enquiry-note"><strong>Your note:</strong> ${h(i.notes)}</div>` : ''}
-          <div class="enquiry-actions">
-            ${i.phone ? `<a class="btn" href="tel:${h(i.phone)}">${icon('phone')}Call</a>` : ''}
-            ${waLink(i.phone, i.name) ? `<a class="btn" href="${h(waLink(i.phone, i.name))}" target="_blank" rel="noopener">${icon('whatsapp')}WhatsApp</a>` : ''}
-            ${i.status === 'new' ? `<button class="btn btn-primary" data-act="handled">${icon('check')}Mark as handled</button>` : '<button class="btn" data-act="new">Move back to new</button>'}
-            <span class="spacer"></span>
-            <button class="btn btn-ghost" data-act="note">${icon('edit')}${i.notes ? 'Edit note' : 'Add note'}</button>
-            ${i.status !== 'archived' ? '<button class="btn btn-ghost" data-act="archived">Archive</button>' : ''}
-            <button class="btn btn-ghost btn-icon btn-danger" data-act="delete" aria-label="Delete enquiry from ${h(i.name)}">${icon('trash')}</button>
-          </div>
-        </article>`).join('')}</div>`;
+          <div class="enquiry-actions">${contact(i, true)}${more(i).map((x) => `<button type="button" class="btn btn-ghost${x.danger ? ' btn-danger' : ''}" data-go="${x.act}">${icon(x.icon)}${h(x.label)}</button>`).join('')}</div></div>`,
+      foot: `<button class="btn" data-close>Close</button><button class="btn btn-primary" data-go="${i.status === 'new' ? 'handled' : 'new'}">${i.status === 'new' ? 'Mark as handled' : 'Move back to new'}</button>` });
+      $$('[data-go]', m.el).forEach((b) => { b.onclick = () => { m.close(null); actions[b.dataset.go](i); }; });
     };
-    draw();
-    $('[data-search]', el).addEventListener('input', debounce(draw, 150));
-    list.addEventListener('click', async (e) => {
-      const btn = e.target.closest('[data-act]');
-      if (!btn) return;
-      const id = btn.closest('[data-id]').dataset.id;
-      const item = data.find((x) => x.id === id);
-      const act = btn.dataset.act;
-      try {
-        if (act === 'delete') {
-          if (!(await confirmBox('Delete this enquiry?', `The enquiry from <strong>${h(item.name)}</strong> will be removed for good. To keep it out of the way instead, use Archive.`, { ok: 'Delete', danger: true }))) return;
-          data.splice(data.indexOf(item), 1); draw();
-          await api('DELETE', `inquiries?id=${encodeURIComponent(id)}`);
-          toast('Enquiry deleted');
-        } else if (act === 'note') {
-          const m = modal({ title: `Note about ${item.name}`, body: `<label class="label" for="note-box" style="margin-bottom:6px">Only you can see this note.</label><textarea class="textarea" id="note-box" data-note rows="4" placeholder="e.g. Called on Monday, sending a quote">${h(item.notes || '')}</textarea>`, foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Save note</button>' });
-          $('[data-ok]', m.el).onclick = () => m.close($('[data-note]', m.el).value);
-          const note = await m.done;
-          if (note === null) return;
-          item.notes = note; draw();
-          await api('PATCH', 'inquiries', { id, status: item.status, notes: note });
-          toast('Note saved');
-        } else {
-          const prev = item.status;
-          item.status = act;
-          if (filter !== 'all' && filter !== act) data.splice(data.indexOf(item), 1);
-          draw();
-          await api('PATCH', 'inquiries', { id, status: act });
-          state.counts.inquiries = Math.max(0, (state.counts.inquiries || 0) + (act === 'new' ? 1 : prev === 'new' ? -1 : 0));
-          renderNav('inquiries');
-          toast(act === 'handled' ? 'Marked as handled' : act === 'new' ? 'Moved back to new' : 'Archived', {
-            action: 'Undo', onAction: async () => { try { await api('PATCH', 'inquiries', { id, status: prev }); route(); } catch (err) { toastError(err); } },
-          });
-        }
-      } catch (err) { toastError(err); route(); }
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['enquiry', 'enquiries'], columns: COLS, name: (i) => i.name, actions, menu: more, open: openOne,
+      load: async () => (await api('GET', `inquiries${filter === 'all' ? '' : `?status=${filter}`}`)).data,
+      search: { placeholder: 'Name or message', label: 'Search enquiries', text: (i) => [i.name, i.phone, i.email, i.message, i.organisation, i.interest].join(' ') },
+      bulk: [...(filter === 'handled' ? [] : [{ act: 'handled', label: 'Mark handled' }]), ...(filter === 'archived' ? [] : [{ act: 'archived', label: 'Archive' }])],
+      onBulk: (act, rows, btn) => setStatus(rows, act, btn),
+      empty: ({ filtered }) => (filtered ? emptyState('search', 'No matches', 'Try a different name or number.')
+        : filter === 'new' ? emptyState('checkCircle', 'No new enquiries', 'You have answered everyone. New messages from your website will appear here.', '<a class="btn" href="#inquiries/all">See all enquiries</a>')
+          : emptyState('inquiries', 'Nothing here yet', 'Enquiries you move here will show up in this list.', '<a class="btn" href="#inquiries/new">Back to new enquiries</a>')),
     });
+    await table.load();
   };
 
   /* ---------------- Pictures ---------------- */
@@ -906,7 +955,7 @@
   };
 
   /* ---------------- Boot ---------------- */
-  window.Admin = { api, toast, toastError, friendly, busy, modal, confirmBox, pickMedia, pickFiles, uploadFile, icon, h, $, $$, fmtDate, ago, plural, plainText, debounce, views, setHeader, skeletonRows, emptyState, statusBadge, saveBar, state, route, setLeaveGuard: (fn) => { leaveGuard = fn; }, invalidatePalette: () => { paletteCache = null; } };
+  window.Admin = { api, toast, toastError, friendly, busy, modal, confirmBox, pickMedia, pickFiles, uploadFile, icon, h, $, $$, fmtDate, ago, plural, plainText, debounce, views, setHeader, skeletonRows, emptyState, statusBadge, waLink, saveBar, state, route, setLeaveGuard: (fn) => { leaveGuard = fn; }, invalidatePalette: () => { paletteCache = null; } };
 
   (async () => {
     try { state.me = (await api('GET', 'me')).data; } catch { return; }

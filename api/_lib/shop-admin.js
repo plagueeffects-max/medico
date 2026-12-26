@@ -268,7 +268,7 @@ async function changeStock(body, actor) {
 /** Every product with its count, emptiest first. `state`: out, low, ok or uncounted. */
 async function stockOverview() {
   const products = await query(
-    `SELECT p.id, p.title, p.sku, p.category, p.stock_qty, p.low_stock_at, ${LOW_AT} AS low_at, p.is_visible,
+    `SELECT p.id, p.title, p.sku, p.category, p.stock_qty, p.low_stock_at, ${LOW_AT} AS low_at, p.is_visible, p.main_image,
             CASE WHEN stock_qty IS NULL THEN 'uncounted' WHEN stock_qty = 0 THEN 'out' WHEN stock_qty <= ${LOW_AT} THEN 'low' ELSE 'ok' END AS state,
             COALESCE((SELECT sum(i.qty)::int FROM medico_order_items i JOIN medico_orders o ON o.id = i.order_id WHERE i.product_id = p.id AND ${IN_REVIEW}), 0) AS waiting
        FROM medico_products p ORDER BY stock_qty NULLS LAST, title`);
@@ -300,7 +300,13 @@ const nextStatus = (s) => ({ paid: 'packed', confirmed: 'packed', packed: 'shipp
 const inReview = (o) => o.status === 'placed' || (o.status === 'paid' && !o.to_confirm && !o.approved_at);
 const payLink = (id) => (/^pay_[A-Za-z0-9]+$/.test(id) ? `https://dashboard.razorpay.com/app/payments/${id}` : null);
 
-async function listOrders({ status, q, page } = {}) {
+/** ORDER BY for a clicked column: only a name from the list is used, never the text that was sent. */
+const sortBy = (cols, sort, dir) => (Object.hasOwn(cols, String(sort)) ? `${cols[sort]} ${dir === 'asc' ? 'ASC' : 'DESC'} NULLS LAST, ` : '');
+const RENTAL_SUM = `(SELECT COALESCE(sum(r.rent_paise - r.discount_paise + COALESCE(r.deposit_paise, 0)), 0)::bigint FROM medico_rental_requests r WHERE r.order_id = o.id AND r.status <> 'cancelled')`;
+const ORDER_SORT = { buyer: 'lower(o.buyer_name)', placed: 'o.created_at', total: `(o.total_paise + ${RENTAL_SUM})` };
+const RENTAL_SORT = { equipment: 'lower(p.title)', customer: 'lower(r.buyer_name)', dates: 'r.from_date', rent: '(r.rent_paise - r.discount_paise)' };
+
+async function listOrders({ status, q, page, sort, dir } = {}) {
   const where = ['TRUE'];
   const params = [];
   if (status === 'review') where.push(IN_REVIEW);
@@ -322,9 +328,9 @@ async function listOrders({ status, q, page } = {}) {
             o.to_confirm, (SELECT count(*)::int FROM medico_rental_requests r WHERE r.order_id = o.id) AS rental_count,
             EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id AND i.unit_price_paise IS NULL) AS price_open,
             ${IN_REVIEW} AS review, count(*) OVER ()::int AS total,
-            (SELECT COALESCE(sum(r.rent_paise - r.discount_paise + COALESCE(r.deposit_paise, 0)), 0)::bigint FROM medico_rental_requests r WHERE r.order_id = o.id AND r.status <> 'cancelled') AS rental_paise
+            ${RENTAL_SUM} AS rental_paise
        FROM medico_orders o WHERE ${where.join(' AND ')}
-      ORDER BY ${IN_REVIEW} DESC, o.created_at DESC, o.id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+      ORDER BY ${sortBy(ORDER_SORT, sort, dir)}${IN_REVIEW} DESC, o.created_at DESC, o.id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
   return { orders: rows.map(({ total, ...r }) => r), total: rows[0] ? rows[0].total : 0, page: p, pageSize: PAGE_SIZE };
 }
 
@@ -617,7 +623,7 @@ async function exportCsv({ from, to, kind }, actor) {
 
 // ---------------------------------------------------------------- rentals
 
-async function listRentals({ status, q, page } = {}) {
+async function listRentals({ status, q, page, sort, dir } = {}) {
   const where = [];
   const params = [];
   if (RENTAL_STATUSES.includes(status)) { params.push(status); where.push(`r.status = $${params.length}`); }
@@ -633,10 +639,10 @@ async function listRentals({ status, q, page } = {}) {
   params.push(PAGE_SIZE, (pg - 1) * PAGE_SIZE);
   const rows = await query(
     `SELECT r.id, r.status, r.product_id, p.title AS product_title, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date,
-            r.qty, r.buyer_name, r.buyer_phone, r.rent_paise, r.deposit_paise, r.created_at, count(*) OVER ()::int AS total
+            r.qty, r.buyer_name, r.buyer_phone, r.rent_paise, r.discount_paise, r.deposit_paise, r.created_at, count(*) OVER ()::int AS total
        FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-      ORDER BY CASE r.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 WHEN 'out' THEN 2 ELSE 3 END, r.from_date, r.created_at LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+      ORDER BY ${sortBy(RENTAL_SORT, sort, dir)}CASE r.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 WHEN 'out' THEN 2 ELSE 3 END, r.from_date, r.created_at, r.id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
   return { rentals: rows.map(({ total, ...r }) => r), total: rows[0] ? rows[0].total : 0, page: pg, pageSize: PAGE_SIZE };
 }
 
