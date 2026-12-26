@@ -111,12 +111,10 @@
       if (!to) fail('to', 'Choose the last day.');
       else if (from && to < from) fail('to', 'The last day must be on or after the first day.');
       else if (from && dayCount(from, to) > MAX_DAYS) fail('to', `Rentals longer than ${MAX_DAYS} days need a call. Please send an enquiry.`);
-      if ($('r-name').value.trim().length < 2) fail('name', 'Enter your name.');
-      let d = $('r-phone').value.replace(/\D/g, '');
-      if (d.length === 12 && d.startsWith('91')) d = d.slice(2); else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
-      if (!/^[6-9]\d{9}$/.test(d)) fail('phone', 'Enter a valid 10-digit mobile number.');
+      if (!window.MedicoForm.isName($('r-name').value.trim())) fail('name', 'Enter your name.');
+      if (!window.MedicoForm.isMobile($('r-phone').value)) fail('phone', 'Enter a 10-digit mobile number.');
       const email = $('r-email').value.trim();
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) fail('email', 'Enter a valid email address, or leave it empty.');
+      if (email && !window.MedicoForm.isEmail(email)) fail('email', 'Use a full address, such as name@gmail.com, or leave it empty.');
       if (!$('r-consent').checked) fail('consent', 'Tick the box to agree before you send the request.');
       if (bad.length) {
         $(FIELDS[bad[0]]).focus();

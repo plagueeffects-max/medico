@@ -322,21 +322,23 @@ if (dialog && form) {
     input.closest('.field').classList.remove('has-error');
     document.getElementById(`${input.id}-error`).textContent = '';
   };
-  ['name', 'phone'].forEach((n) => form.elements[n].addEventListener('input', () => clear(form.elements[n])));
+  ['name', 'phone', 'email'].forEach((n) => form.elements[n].addEventListener('input', () => clear(form.elements[n])));
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const { name, phone } = form.elements;
-    const digits = phone.value.replace(/\D/g, '');
-    clear(name); clear(phone);
+    const { email } = form.elements;
+    const rules = window.MedicoForm;
+    clear(name); clear(phone); clear(email);
     let first = null;
-    if (name.value.trim().length < 2) { fail(name, 'Please add your name so we know who to call.'); first = first || name; }
-    if (digits.length < 7 || digits.length > 15) { fail(phone, 'Please add a phone number we can reach you on.'); first = first || phone; }
+    if (!rules.isName(name.value.trim())) { fail(name, 'Please add your name so we know who to call.'); first = first || name; }
+    if (!rules.isPhone(phone.value)) { fail(phone, 'Please add a 10-digit phone number.'); first = first || phone; }
+    if (email.value.trim() && !rules.isEmail(email.value.trim())) { fail(email, 'Use a full address, such as name@gmail.com.'); first = first || email; }
     if (first) { first.focus(); return; }
 
     const data = {
       name: name.value.trim(),
-      phone: phone.value.trim(),
+      phone: `+91 ${phone.value.trim()}`,
       email: form.elements.email.value.trim(),
       organisation: form.elements.organisation.value,
       interest: form.elements.interest.value,
@@ -690,3 +692,25 @@ const fontsReady = document.fonts ? document.fonts.ready : Promise.resolve();
 // readyState is already 'interactive' while deferred scripts run, so wait for the event itself
 const domReady = new Promise((r) => (document.readyState === 'complete' ? r() : document.addEventListener('DOMContentLoaded', r, { once: true })));
 Promise.all([domReady, Promise.race([fontsReady, new Promise((r) => setTimeout(r, 1200))])]).then(initMotion);
+
+/* ---------- Form rules shared by checkout, rental and enquiry ----------
+   The same rules as api/_lib/shop-validate.js. The server checks again; this only saves a round trip. */
+window.MedicoForm = {
+  /** Digits after +91. Autofill and paste may bring "+91 94190 08453" or "094190 08453". */
+  phone10(v) {
+    const d = String(v || '').replace(/\D/g, '');
+    const bare = d.length >= 14 ? d.replace(/^0091/, '') : d.length >= 12 ? d.replace(/^91/, '') : d.length === 11 ? d.replace(/^0/, '') : d;
+    return bare.slice(0, 10);
+  },
+  isMobile: (v) => /^[6-9]\d{9}$/.test(window.MedicoForm.phone10(v)),
+  isPhone: (v) => /^[1-9]\d{9}$/.test(window.MedicoForm.phone10(v)), // landlines too: hospitals use them
+  isEmail: (v) => v.length <= 254 && /^[^\s@<>"(),;:]+@([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(v) && !/\.\.|^\.|\.@/.test(v),
+  isName: (v) => v.length <= 100 && (v.match(/\p{L}/gu) || []).length >= 2 && !/[<>{}[\]\\|]|https?:|www\./i.test(v),
+};
+document.addEventListener('input', (e) => {
+  if (!e.target.matches('.phone-field input')) return;
+  const digits = window.MedicoForm.phone10(e.target.value);
+  const atEnd = e.target.selectionStart === e.target.value.length;
+  if (!atEnd && digits.length <= 10 && !/[^\d ]/.test(e.target.value)) return; // editing in the middle: leave the caret alone
+  e.target.value = digits.length > 5 ? `${digits.slice(0, 5)} ${digits.slice(5)}` : digits;
+});

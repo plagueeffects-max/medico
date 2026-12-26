@@ -31,6 +31,8 @@ const { saveSettings } = require('../api/_lib/settings');
 const rz = require('../api/_lib/shop-razorpay');
 const orders = require('../api/_lib/shop-orders');
 const rental = require('../api/_lib/shop-rental');
+const { validEmail, validName } = require('../api/_lib/shop-validate');
+const mail = require('../api/_lib/shop-mail');
 const shopApi = require('../api/shop');
 const shopWebhook = require('../api/shop-webhook');
 const { CSP } = require('../api/_lib/headers');
@@ -193,7 +195,14 @@ async function http(method, url, raw, headers = {}) {
     const base = { items: [{ id: 'q-ok', qty: 1 }], buyer: { name: 'Ab', phone: '9419008453' }, address: addr, expectedTotalPaise: 149900, idempotencyKey: 'validation-key-1', consent: true };
     await rejectsWith(orders.createOrder({ ...base, buyer: { name: 'Ab', phone: '12345' } }, 'v'), 'bad_buyer');
     await rejectsWith(orders.createOrder({ ...base, address: { ...addr, pincode: '12' } }, 'v'), 'bad_buyer');
-    await rejectsWith(orders.createOrder({ ...base, address: { ...addr, state: 'Narnia' } }, 'v'), 'bad_buyer');
+    for (const pincode of ['110001', '194101', '190999']) { // Delhi, Leh (Ladakh), no such PIN
+      await rejectsWith(orders.createOrder({ ...base, address: { ...addr, pincode } }, 'v'), 'pincode_unserviceable');
+    }
+    for (const pincode of ['180001', '184101', '185234', '191101', '193404', '193502']) assert.strictEqual((await orders.quote({ items: base.items, pincode })).pincodeOk, true, pincode);
+    for (const name of ['A', '1234', 'Buy at www.spam.example', '<b>Ali</b>', 'x'.repeat(101)]) await rejectsWith(orders.createOrder({ ...base, buyer: { ...base.buyer, name } }, 'v'), 'bad_buyer');
+    for (const email of ['a', 'a@b', 'a@@b.in', 'a b@c.in', 'a@b..in', '@gmail.com', 'a@-b.in']) await rejectsWith(orders.createOrder({ ...base, buyer: { ...base.buyer, email } }, 'v'), 'bad_buyer');
+    for (const v of ['name@gmail.com', 'a.b+c@mail.co.in']) assert.ok(validEmail(v), v);
+    for (const v of ["D'Souza", 'Mohd. Ali-Khan', 'Ward 12 Clinic', 'عبدالله', 'x'.repeat(100)]) assert.ok(validName(v), v);
     await rejectsWith(orders.createOrder({ ...base, buyerGstin: 'BADGSTIN' }, 'v'), 'bad_buyer');
     await rejectsWith(orders.createOrder({ ...base, consent: false }, 'v'), 'consent_required');
     assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_orders WHERE idempotency_key = 'validation-key-1'`))[0].n, 0);
@@ -650,6 +659,30 @@ async function http(method, url, raw, headers = {}) {
   });
 
   // ---------- guest order page, limits, privacy ----------
+  await test('order page settles a payment the browser never reported', async () => {
+    await addProduct('lost-1', { stock: 2 });
+    const o = await place([{ id: 'lost-1', qty: 1 }]);
+    const read = () => orders.getOrder(o.orderId, o.token).then((r) => r.order.status);
+    assert.strictEqual(await read(), 'pending_payment');
+    fake.payments.set('pay_lost1', { id: 'pay_lost1', order_id: o.razorpayOrderId, amount: o.amountPaise, currency: 'INR', status: 'captured', method: 'upi', amount_refunded: 0 });
+    assert.strictEqual(await read(), 'pending_payment'); // asked moments ago: Razorpay is not called again yet
+    const now = Date.now;
+    Date.now = () => now() + 4000;
+    try { assert.strictEqual(await read(), 'paid'); } finally { Date.now = now; }
+    assert.strictEqual(await stockOf('lost-1'), 1);
+  });
+
+  await test('order emails: shop always, buyer only with an address, refund note only to the shop', async () => {
+    const o = { id: 'MD1', status: 'paid', delivery_paise: 25000, total_paise: 210000, buyer_email: 'a@b.in', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190001' };
+    const s = { email: 'shop@example.com', phone: '1' };
+    const items = [{ title: 'Mask', qty: 2, unit_price_paise: 92500 }];
+    const both = mail.compose(o, items, s);
+    assert.deepStrictEqual(both.map((m) => m.to), ['shop@example.com', 'a@b.in']);
+    assert.ok(both[1].text.includes('Mask x 2: Rs 1,850') && both[1].text.includes('Total paid: Rs 2,100'));
+    assert.strictEqual(mail.compose({ ...o, buyer_email: '' }, items, s).length, 1);
+    assert.deepStrictEqual(mail.compose({ ...o, status: 'refund_due' }, items, s).map((m) => m.subject), ['Refund needed: order MD1']);
+  });
+
   await test('order page needs the right token; response carries no phone or email', async () => {
     await addProduct('page-1', { stock: 2 });
     const o = await place([{ id: 'page-1', qty: 1 }]);

@@ -4,7 +4,7 @@ const { query, transaction } = require('./db');
 const { isRentable, rupeesToPaise } = require('./shop');
 const { getSettings } = require('./settings');
 const { str } = require('./text');
-const { normalisePhone, readConsent } = require('./shop-validate');
+const { normalisePhone, readConsent, validEmail, validName } = require('./shop-validate');
 
 const MAX_DAYS = 60;
 const MAX_QTY = 5;
@@ -46,12 +46,12 @@ async function createRental(body, ipHash) {
   if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) throw fail(400, 'bad_qty', `Please choose 1 to ${MAX_QTY} units.`);
 
   const b = body.buyer || {};
-  const name = str(b.name, 120);
+  const name = str(b.name, 300);
   const phone = normalisePhone(b.phone);
-  const email = str(b.email, 200);
-  if (name.length < 2) throw fail(400, 'bad_buyer', 'Please enter your name.');
+  const email = str(b.email, 300);
+  if (!validName(name)) throw fail(400, 'bad_buyer', 'Please enter your name, using letters and up to 100 characters.');
   if (!phone) throw fail(400, 'bad_buyer', 'Please enter a valid 10-digit Indian mobile number.');
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw fail(400, 'bad_buyer', 'Please enter a valid email address, or leave it empty.');
+  if (email && !validEmail(email)) throw fail(400, 'bad_buyer', 'Please enter a full email address, such as name@gmail.com, or leave it empty.');
   if (!readConsent(body.consent).data) throw fail(400, 'consent_required', 'Please tick the box to agree to how we use your details.');
 
   const settings = await getSettings();

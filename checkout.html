@@ -19,12 +19,12 @@
   <link rel="manifest" href="/favicon/site.webmanifest">
   <link rel="preload" href="/assets/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/inter-800.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css?v=12">
+  <link rel="stylesheet" href="/assets/css/site.css?v=13">
   <script>document.documentElement.classList.add('js');</script>
   <script src="/assets/vendor/gsap.min.js" defer></script>
   <script src="/assets/vendor/ScrollTrigger.min.js" defer></script>
   <script src="/assets/vendor/SplitText.min.js" defer></script>
-  <script src="/assets/js/site.js?v=10" defer></script>
+  <script src="/assets/js/site.js?v=11" defer></script>
   <!-- /@head -->
   <link rel="stylesheet" href="/assets/css/shop.css?v=7">
 </head>
@@ -152,19 +152,19 @@
               <legend>Contact</legend>
               <div class="field">
                 <label for="c-name">Full name</label>
-                <input id="c-name" name="name" type="text" autocomplete="name" maxlength="120" required aria-describedby="c-name-error">
+                <input id="c-name" name="name" type="text" autocomplete="name" maxlength="100" required aria-describedby="c-name-error">
                 <span class="field-error" id="c-name-error" role="alert"></span>
               </div>
               <div class="field-row">
                 <div class="field">
                   <label for="c-phone">Mobile number</label>
-                  <input id="c-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="10-digit number" required aria-describedby="c-phone-hint c-phone-error">
+                  <div class="phone-field"><span class="phone-prefix" aria-hidden="true">+91</span><input id="c-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="98765 43210" required aria-describedby="c-phone-hint c-phone-error"></div>
                   <span class="field-hint" id="c-phone-hint">We call or message about delivery.</span>
                   <span class="field-error" id="c-phone-error" role="alert"></span>
                 </div>
                 <div class="field">
                   <label for="c-email">Email <span class="optional">(optional)</span></label>
-                  <input id="c-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="200" aria-describedby="c-email-error">
+                  <input id="c-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="name@gmail.com" aria-describedby="c-email-error">
                   <span class="field-error" id="c-email-error" role="alert"></span>
                 </div>
               </div>
@@ -172,6 +172,7 @@
 
             <fieldset class="co-set">
               <legend>Delivery address</legend>
+              <p class="co-area">We deliver within Jammu and Kashmir only.</p>
               <div class="field">
                 <label for="c-line1">Address</label>
                 <input id="c-line1" name="line1" type="text" autocomplete="address-line1" maxlength="200" required aria-describedby="c-line1-error">
@@ -184,21 +185,15 @@
               <div class="field-row">
                 <div class="field">
                   <label for="c-city">City or town</label>
-                  <input id="c-city" name="city" type="text" autocomplete="address-level2" maxlength="100" required aria-describedby="c-city-error">
+                  <input id="c-city" name="city" type="text" autocomplete="address-level2" maxlength="80" required aria-describedby="c-city-error">
                   <span class="field-error" id="c-city-error" role="alert"></span>
                 </div>
                 <div class="field">
                   <label for="c-pincode">PIN code</label>
-                  <input id="c-pincode" name="pincode" type="text" inputmode="numeric" autocomplete="postal-code" maxlength="6" pattern="[0-9]{6}" required aria-describedby="c-pincode-error">
+                  <input id="c-pincode" name="pincode" type="text" inputmode="numeric" autocomplete="postal-code" maxlength="6" pattern="[0-9]{6}" required aria-describedby="c-pincode-ok c-pincode-error" placeholder="190001">
+                  <span class="field-ok" id="c-pincode-ok" role="status"></span>
                   <span class="field-error" id="c-pincode-error" role="alert"></span>
                 </div>
-              </div>
-              <div class="field">
-                <label for="c-state">State or union territory</label>
-                <select id="c-state" name="state" autocomplete="address-level1" required aria-describedby="c-state-error">
-                  <option value="">Choose</option>
-                </select>
-                <span class="field-error" id="c-state-error" role="alert"></span>
               </div>
               <div class="field">
                 <label for="c-gstin">GSTIN <span class="optional">(optional, for a GST invoice)</span></label>
@@ -317,12 +312,12 @@
         <div class="field-row">
           <div class="field">
             <label for="f-name">Your name</label>
-            <input id="f-name" name="name" type="text" autocomplete="name" maxlength="80" required aria-describedby="f-name-error">
+            <input id="f-name" name="name" type="text" autocomplete="name" maxlength="100" required aria-describedby="f-name-error">
             <span class="field-error" id="f-name-error" role="alert"></span>
           </div>
           <div class="field">
             <label for="f-phone">Phone or WhatsApp</label>
-            <input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="+91" required aria-describedby="f-phone-error">
+            <div class="phone-field"><span class="phone-prefix" aria-hidden="true">+91</span><input id="f-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="98765 43210" required aria-describedby="f-phone-error"></div>
             <span class="field-error" id="f-phone-error" role="alert"></span>
           </div>
         </div>
@@ -353,7 +348,8 @@
           </div>
           <div class="field">
             <label for="f-email">Email <span class="optional">(optional)</span></label>
-            <input id="f-email" name="email" type="email" autocomplete="email" maxlength="120" placeholder="you@hospital.in">
+            <input id="f-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@hospital.in" aria-describedby="f-email-error">
+            <span class="field-error" id="f-email-error" role="alert"></span>
           </div>
         </div>
         <div class="field">

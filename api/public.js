@@ -8,6 +8,7 @@ const { getQuery, pathOf, readBody, send, ipHash } = require('./_lib/http');
 const { postOut, productOut, getPublishedPostRows, getPostRow, getProductRows, getProductRow } = require('./_lib/content');
 const { sitemapXml, robotsTxt, llmsTxt } = require('./_lib/seo');
 const { str } = require('./_lib/text');
+const { validName, validEmail } = require('./_lib/shop-validate');
 const googleReviews = require('./_lib/google-reviews');
 
 const SHORT_CACHE = { 'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=600' };
@@ -34,14 +35,15 @@ async function products(req, res, q) {
 function validateInquiry(b) {
   const name = str(b.name, 200);
   const phone = str(b.phone, 40);
-  const email = str(b.email, 200);
+  const email = str(b.email, 300);
   const message = typeof b.message === 'string' ? b.message.trim() : '';
-  if (name.length < 2 || name.length > 80) return { error: 'Please enter your name (2 to 80 characters).' };
-  const digits = phone.replace(/[^\d]/g, '');
-  if (!/^[+\d\s().-]+$/.test(phone) || digits.length < 7 || digits.length > 15) return { error: 'Please enter a valid phone number.' };
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { error: 'Please enter a valid email address, or leave it empty.' };
+  if (!validName(name)) return { error: 'Please enter your name, using letters and up to 100 characters.' };
+  // Mobile or landline: 10 digits after an optional +91 or 0
+  const digits = phone.replace(/[^\d]/g, '').replace(/^(?:91|0)(?=\d{10}$)/, '');
+  if (!/^[+\d\s().-]+$/.test(phone) || !/^[1-9]\d{9}$/.test(digits)) return { error: 'Please enter a 10-digit Indian phone number.' };
+  if (email && !validEmail(email)) return { error: 'Please enter a full email address, such as name@gmail.com, or leave it empty.' };
   if (message.length > 2000) return { error: 'Please keep the message under 2000 characters.' };
-  return { data: { name, phone, email, organisation: str(b.organisation, 200), interest: str(b.interest, 200), message, page: str(b.page, 300) } };
+  return { data: { name, phone: `+91${digits}`, email, organisation: str(b.organisation, 200), interest: str(b.interest, 200), message, page: str(b.page, 300) } };
 }
 
 async function inquiry(req, res) {
@@ -139,6 +141,7 @@ if (require.main === module) {
   const assert = require('assert');
   assert(validateInquiry({ name: 'A', phone: '9419008453' }).error);
   assert(validateInquiry({ name: 'Ali', phone: '12' }).error);
+  assert(validateInquiry({ name: 'Ali', phone: '+1 415 555 0100 22' }).error);
   assert(validateInquiry({ name: 'Ali', phone: '+91 94190 08453', email: 'bad' }).error);
   assert(validateInquiry({ name: 'Ali', phone: '+91 94190 08453', message: 'x'.repeat(2001) }).error);
   assert.strictEqual(validateInquiry({ name: 'Ali', phone: '(0194) 247-1234', email: 'a@b.in' }).data.name, 'Ali');

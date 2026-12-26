@@ -1223,6 +1223,12 @@ ul, ol { list-style: none; }
   box-shadow: 0 0 0 3px rgba(11, 18, 32, 0.06), inset 0 1px 1px rgba(0, 0, 0, 0.02);
 }
 .field.has-error input { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px rgba(224, 36, 27, 0.1); }
+/* +91 sits inside the field; the input keeps its own focus and error styles */
+.phone-field { position: relative; }
+.phone-prefix { position: absolute; left: 14px; top: 0; bottom: 0; display: flex; align-items: center; padding-right: 10px; font-size: 15px; font-weight: 500; color: var(--muted); pointer-events: none; }
+.field .phone-field input { width: 100%; padding-left: 56px; font-variant-numeric: tabular-nums; }
+.field-ok { font-size: 12.5px; color: var(--ok); font-weight: 500; }
+.field-ok:empty { display: none; }
 .field-error { font-size: 12.5px; color: var(--accent); font-weight: 500; }
 .field-error:empty { display: none; }
 .enquiry .btn { margin-top: 8px; }

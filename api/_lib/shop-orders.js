@@ -5,10 +5,12 @@ const { query, transaction, withTimeout } = require('./db');
 const { isBuyable, rupeesToPaise } = require('./shop');
 const { getSettings } = require('./settings');
 const razorpay = require('./shop-razorpay');
+const mail = require('./shop-mail');
 const { str } = require('./text');
-const { MAX_QTY_PER_ITEM, cleanItems, validateBuyer, readConsent, validPincode } = require('./shop-validate');
+const { MAX_QTY_PER_ITEM, cleanItems, validateBuyer, readConsent, validPincode, inJammuKashmir } = require('./shop-validate');
 
 const HOLD_MINUTES = 30;
+const RECHECK_MS = 3000; // at most one Razorpay lookup per order in this time
 const SWEEP_MS = 3000; // a slow Razorpay must not hang a buyer's quote; the sweep is safe to cut short
 const MAX_ORDER_PAISE = 500000 * 100; // Razorpay's default payment limit, Rs 5,00,000
 const PENDING_PER_PHONE = 2;
@@ -71,7 +73,7 @@ async function priceCart(items, pincode, settings, held = new Map()) {
   const delivery = deliveryFor(subtotal, settings);
   const total = subtotal + delivery;
   const pins = Array.isArray(settings.shop_pincodes) ? settings.shop_pincodes : [];
-  const pincodeOk = pincode == null || pincode === '' ? null : validPincode(pincode) && (!pins.length || pins.includes(String(pincode)));
+  const pincodeOk = pincode == null || pincode === '' ? null : validPincode(pincode) && inJammuKashmir(pincode) && (!pins.length || pins.includes(String(pincode)));
   const allOk = lines.length > 0 && lines.every((l) => l.ok);
   const overLimit = total > MAX_ORDER_PAISE;
   return {
@@ -251,7 +253,7 @@ async function createOrder(body, ipHash) {
   const bad = q.lines.find((l) => !l.ok);
   if (bad) throw fail(409, 'item_unavailable', 'One or more items cannot be bought online right now.', { quote: publicQuote(q) });
   if (q.overLimit) throw fail(409, 'over_limit', 'Orders above Rs 5,00,000 need a quote. Please send an enquiry.', { quote: publicQuote(q) });
-  if (q.pincodeOk === false) throw fail(409, 'pincode_unserviceable', 'We do not deliver to this PIN code yet.');
+  if (q.pincodeOk === false) throw fail(409, 'pincode_unserviceable', 'Sorry, we do not deliver to this PIN code. We deliver within Jammu and Kashmir only.');
   if (q.totalPaise !== expected) {
     throw fail(409, 'price_changed', 'The total has changed. Please check the new total.', { newTotalPaise: q.totalPaise, quote: publicQuote(q) });
   }
@@ -416,6 +418,7 @@ async function applyPayment({ razorpayOrderId, payment }) {
   ]);
   const [after] = await rowsOf(`SELECT status FROM medico_orders WHERE id = $1`, [order.id]);
   if (after.status === 'refund_due') console.error('[shop] ALERT: payment arrived after stock ran out; order needs a refund', order.id);
+  if (!order.paid_at) await mail.orderPaid(order.id); // the first time money lands on this order
   return { status: after.status, payment: 'captured' };
 }
 
@@ -499,10 +502,24 @@ async function noteDispute(paymentId, eventName) {
 
 // ---------- Read an order ----------
 
+/** A buyer whose browser never reported the payment is waiting on this page: ask Razorpay instead of relying on the webhook alone. */
+const lastAsked = new Map(); // shortcut: per server instance; move to the database if order pages ever cause too many Razorpay calls
+async function settleIfPaid(o) {
+  if (o.status !== 'pending_payment' || !o.razorpay_order_id || !razorpay.configured()) return false;
+  if (Date.now() - (lastAsked.get(o.id) || 0) < RECHECK_MS) return false;
+  if (lastAsked.size > 500) lastAsked.clear();
+  lastAsked.set(o.id, Date.now());
+  const captured = (await razorpay.client().fetchOrderPayments(o.razorpay_order_id)).find((p) => p.status === 'captured');
+  if (!captured) return false;
+  await applyPayment({ razorpayOrderId: o.razorpay_order_id, payment: captured });
+  return true;
+}
+
 async function getOrder(id, token) {
-  const [o] = await rowsOf(`SELECT * FROM medico_orders WHERE id = $1`, [String(id || '').slice(0, 20)]);
+  let [o] = await rowsOf(`SELECT * FROM medico_orders WHERE id = $1`, [String(id || '').slice(0, 20)]);
   const given = sha256(String(token || ''));
   if (!o || !razorpay.safeEqual(o.token_hash, given)) throw fail(404, 'not_found', 'Order not found.');
+  if (await withTimeout(settleIfPaid(o), SWEEP_MS * 2).catch(() => false)) [o] = await rowsOf(`SELECT * FROM medico_orders WHERE id = $1`, [o.id]);
   const items = await rowsOf(
     `SELECT product_id, title, sku, unit_price_paise, qty FROM medico_order_items WHERE order_id = $1 ORDER BY id`, [o.id]
   );

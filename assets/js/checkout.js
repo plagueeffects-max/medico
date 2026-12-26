@@ -2,14 +2,8 @@
 // The server prices everything. This page sends ids, quantities and the total the customer saw.
 // Server and customer text is set with textContent only. Nothing personal is ever logged.
 (() => {
-  const STATES = [
-    'Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh',
-    'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir',
-    'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya',
-    'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura',
-    'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
-  ];
   const RAZORPAY_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
+  const NOT_SERVED = 'Sorry, this area is not deliverable. We deliver within Jammu and Kashmir only.';
   const PAID = ['paid', 'packed', 'shipped', 'delivered'];
 
   function init() {
@@ -25,7 +19,6 @@
     const payBtn = $('co-pay');
     const statusEl = $('co-status');
     const alertEl = $('co-alert');
-    STATES.forEach((s) => $('c-state').append(h('option', { value: s }, s)));
 
     let quote = null;
     let shownTotal = null; // the total the customer last saw on screen
@@ -38,7 +31,7 @@
     let locked = false; // set when a payment may exist and a second one must not be started
 
     /* ---------- Fields and errors ---------- */
-    const FIELDS = ['name', 'phone', 'email', 'line1', 'city', 'state', 'pincode', 'gstin', 'consent'];
+    const FIELDS = ['name', 'phone', 'email', 'line1', 'city', 'pincode', 'gstin', 'consent'];
     const input = (f) => $(`c-${f}`);
     const setError = (f, msg) => {
       const el = input(f);
@@ -55,12 +48,7 @@
       el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => { setError(f, ''); if (!busy) clearAlert(); });
     });
 
-    const phoneDigits = (v) => {
-      let d = String(v || '').replace(/\D/g, '');
-      if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
-      else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
-      return d;
-    };
+    const rules = window.MedicoForm;
     const val = (f) => input(f).value.trim();
 
     /** Same rules as api/_lib/shop-validate.js. The server checks again; this only saves a round trip. */
@@ -68,17 +56,16 @@
       const bad = [];
       const fail = (f, msg) => { setError(f, msg); bad.push(f); };
       FIELDS.forEach((f) => setError(f, ''));
-      if (val('name').length < 2) fail('name', 'Enter your name.');
-      if (!/^[6-9]\d{9}$/.test(phoneDigits(val('phone')))) fail('phone', 'Enter a valid 10-digit mobile number.');
-      if (val('email') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(val('email'))) fail('email', 'Enter a valid email address, or leave it empty.');
+      if (!rules.isName(val('name'))) fail('name', 'Enter your name.');
+      if (!rules.isMobile(val('phone'))) fail('phone', 'Enter a 10-digit mobile number.');
+      if (val('email') && !rules.isEmail(val('email'))) fail('email', 'Use a full address, such as name@gmail.com, or leave it empty.');
       if (val('line1').length < 5) fail('line1', 'Enter your delivery address.');
       if (val('city').length < 2) fail('city', 'Enter your city or town.');
-      if (!val('state')) fail('state', 'Choose a state or union territory.');
       if (!/^[1-9]\d{5}$/.test(val('pincode'))) fail('pincode', 'Enter a valid 6-digit PIN code.');
       const gstin = val('gstin').toUpperCase();
       if (gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) fail('gstin', 'This GSTIN is not in a valid format. Leave it empty if you do not need a GST invoice.');
       if (!input('consent').checked) fail('consent', 'Tick the box to agree before you pay.');
-      if (quote && quote.pincodeOk === false && !bad.includes('pincode')) fail('pincode', 'We do not deliver to this PIN code yet.');
+      if (quote && quote.pincodeOk === false && !bad.includes('pincode')) fail('pincode', NOT_SERVED);
       if (bad.length) {
         input(bad[0]).focus();
         statusEl.textContent = bad.length === 1 ? 'One field needs attention.' : `${bad.length} fields need attention.`;
@@ -94,7 +81,6 @@
       if (m.includes('email')) return 'email';
       if (m.includes('delivery address')) return 'line1';
       if (m.includes('city')) return 'city';
-      if (m.includes('state')) return 'state';
       if (m.includes('pin code')) return 'pincode';
       if (m.includes('gstin')) return 'gstin';
       return null;
@@ -150,7 +136,7 @@
         return false;
       }
       if (q.overLimit) { showAlert('Orders above ₹5,00,000 need a quote. Please send an enquiry and we will help.', [h('button', { type: 'button', class: 'btn btn-outline btn-sm', 'data-open-enquiry': '', 'data-mode': 'quote' }, 'Get a quote')], focus); return false; }
-      if (q.pincodeOk === false) { setError('pincode', 'We do not deliver to this PIN code yet.'); showAlert('We do not deliver to this PIN code yet. Please call us or send an enquiry.', [callLink()], focus); return false; }
+      if (q.pincodeOk === false) { setError('pincode', NOT_SERVED); showAlert(`${NOT_SERVED} You can still call us.`, [callLink()], focus); return false; }
       return true;
     }
 
@@ -164,11 +150,14 @@
         return null;
       }
       quote = res.data;
+      $('c-pincode-ok').textContent = quote.pincodeOk ? 'We deliver here.' : '';
       renderSummary();
       if (!locked) { clearAlert(); explainQuote(quote); }
       return quote;
     }
     input('pincode').addEventListener('input', () => {
+      input('pincode').value = input('pincode').value.replace(/\D/g, '');
+      $('c-pincode-ok').textContent = '';
       clearTimeout(pinTimer);
       if (/^[1-9]\d{5}$/.test(val('pincode'))) pinTimer = setTimeout(() => refreshQuote(), 350);
     });
@@ -183,7 +172,7 @@
       return {
         items,
         buyer: { name: val('name'), phone: val('phone'), email: val('email') },
-        address: { line1: val('line1'), line2: val('line2'), city: val('city'), state: val('state'), pincode: val('pincode') },
+        address: { line1: val('line1'), line2: val('line2'), city: val('city'), pincode: val('pincode') },
         buyerGstin: val('gstin').toUpperCase(),
         expectedTotalPaise: total,
         consent: { data: input('consent').checked, marketing: $('c-marketing').checked },
@@ -253,7 +242,7 @@
           return showAlert(`${bad.length ? bad.map(problemText).join(' ') : 'Something in your cart changed.'} Update your cart to continue.`, [cartLink()]);
         }
         case 'pincode_unserviceable':
-          setError('pincode', 'We do not deliver to this PIN code yet.');
+          setError('pincode', NOT_SERVED);
           input('pincode').focus();
           return showAlert(messageFor(res), [callLink()], false);
         case 'consent_required':

@@ -70,7 +70,7 @@
       case 'shop_closed': return 'The shop is not taking orders right now. Please call us or send an enquiry.';
       case 'too_many_orders': return 'You have unpaid orders waiting. Please finish them or wait for them to expire, or call us.';
       case 'too_many_requests': return 'You already have booking requests waiting. Please wait for our call, or contact us.';
-      case 'pincode_unserviceable': return 'We do not deliver to this PIN code yet. Please call us or send an enquiry.';
+      case 'pincode_unserviceable': return 'Sorry, this area is not deliverable. We deliver within Jammu and Kashmir only.';
       case 'over_limit': return 'Orders above ₹5,00,000 need a quote. Please send an enquiry and we will help.';
       case 'payments_unavailable': return 'Payments are not available right now. Please try again shortly, or call us.';
       case 'server_error': return 'Something went wrong on our side. Please try again in a moment.';

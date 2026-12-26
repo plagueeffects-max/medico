@@ -1,13 +1,10 @@
 // Input checks for the shop API. Pure functions; each returns { error } or { data }.
 const { str } = require('./text');
 
-const STATES = [
-  'Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh',
-  'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir',
-  'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya',
-  'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura',
-  'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
-];
+const { inJammuKashmir } = require('./jk-pincodes');
+
+const STATE = 'Jammu and Kashmir'; // the only place we deliver to
+const LIMITS = { name: 100, email: 254, line: 200, city: 80 }; // the maxlength values in the HTML forms match these
 
 const MAX_QTY_PER_ITEM = 10;
 const MAX_LINES = 20;
@@ -22,7 +19,10 @@ function normalisePhone(v) {
 
 const validPincode = (v) => /^[1-9]\d{5}$/.test(String(v || '').trim());
 const validGstin = (v) => /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(String(v || '').trim().toUpperCase());
-const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
+/** something@domain.tld: one @, and a real-looking domain after it. */
+const validEmail = (v) => v.length <= LIMITS.email && /^[^\s@<>"(),;:]+@([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(v) && !/\.\.|^\.|\.@/.test(v);
+/** At least two letters in any script; no links or markup. Digits are fine: buyers include "Ward 12 Clinic". */
+const validName = (v) => v.length <= LIMITS.name && (v.match(/\p{L}/gu) || []).length >= 2 && !/[<>{}[\]\\|]|https?:|www\./i.test(v);
 
 /** Items: [{ id, qty }] merged by id. */
 function cleanItems(items) {
@@ -40,24 +40,22 @@ function cleanItems(items) {
 
 function validateBuyer(b, address, buyerGstin) {
   b = b || {}; address = address || {};
-  const name = str(b.name, 120);
+  const name = str(b.name, 300);
   const phone = normalisePhone(b.phone);
-  const email = str(b.email, 200);
-  const state = STATES.find((s) => s.toLowerCase() === String(address.state || '').trim().toLowerCase());
-  const line1 = str(address.line1, 200);
-  const city = str(address.city, 100);
+  const email = str(b.email, 300);
+  const line1 = str(address.line1, LIMITS.line);
+  const city = str(address.city, LIMITS.city);
   const gstin = str(buyerGstin, 15).toUpperCase();
-  if (name.length < 2) return { error: 'Please enter your name.' };
+  if (!validName(name)) return { error: `Please enter your name, using letters and up to ${LIMITS.name} characters.` };
   if (!phone) return { error: 'Please enter a valid 10-digit Indian mobile number.' };
-  if (email && !validEmail(email)) return { error: 'Please enter a valid email address, or leave it empty.' };
+  if (email && !validEmail(email)) return { error: 'Please enter a full email address, such as name@gmail.com, or leave it empty.' };
   if (line1.length < 5) return { error: 'Please enter your delivery address.' };
   if (city.length < 2) return { error: 'Please enter your city.' };
-  if (!state) return { error: 'Please choose a state or union territory.' };
   if (!validPincode(address.pincode)) return { error: 'Please enter a valid 6-digit PIN code.' };
   if (gstin && !validGstin(gstin)) return { error: 'The GSTIN is not in a valid format. Leave it empty if you do not need a GST invoice.' };
   return {
     data: {
-      name, phone, email, line1, line2: str(address.line2, 200), city, state,
+      name, phone, email, line1, line2: str(address.line2, LIMITS.line), city, state: STATE,
       pincode: String(address.pincode).trim(), gstin,
     },
   };
@@ -69,4 +67,4 @@ function readConsent(c) {
   return { data, marketing: Boolean(c && c.marketing === true) };
 }
 
-module.exports = { STATES, MAX_QTY_PER_ITEM, MAX_LINES, normalisePhone, validPincode, validGstin, cleanItems, validateBuyer, readConsent };
+module.exports = { LIMITS, inJammuKashmir, validEmail, validName, MAX_QTY_PER_ITEM, MAX_LINES, normalisePhone, validPincode, validGstin, cleanItems, validateBuyer, readConsent };

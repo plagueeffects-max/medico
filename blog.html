@@ -34,12 +34,12 @@
   <link rel="manifest" href="/favicon/site.webmanifest">
   <link rel="preload" href="/assets/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/inter-800.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css?v=12">
+  <link rel="stylesheet" href="/assets/css/site.css?v=13">
   <script>document.documentElement.classList.add('js');</script>
   <script src="/assets/vendor/gsap.min.js" defer></script>
   <script src="/assets/vendor/ScrollTrigger.min.js" defer></script>
   <script src="/assets/vendor/SplitText.min.js" defer></script>
-  <script src="/assets/js/site.js?v=10" defer></script>
+  <script src="/assets/js/site.js?v=11" defer></script>
   <!-- /@head -->
   <link rel="stylesheet" href="/assets/css/blog.css?v=8">
 
@@ -288,12 +288,12 @@
         <div class="field-row">
           <div class="field">
             <label for="f-name">Your name</label>
-            <input id="f-name" name="name" type="text" autocomplete="name" maxlength="80" required aria-describedby="f-name-error">
+            <input id="f-name" name="name" type="text" autocomplete="name" maxlength="100" required aria-describedby="f-name-error">
             <span class="field-error" id="f-name-error" role="alert"></span>
           </div>
           <div class="field">
             <label for="f-phone">Phone or WhatsApp</label>
-            <input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="+91" required aria-describedby="f-phone-error">
+            <div class="phone-field"><span class="phone-prefix" aria-hidden="true">+91</span><input id="f-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="98765 43210" required aria-describedby="f-phone-error"></div>
             <span class="field-error" id="f-phone-error" role="alert"></span>
           </div>
         </div>
@@ -324,7 +324,8 @@
           </div>
           <div class="field">
             <label for="f-email">Email <span class="optional">(optional)</span></label>
-            <input id="f-email" name="email" type="email" autocomplete="email" maxlength="120" placeholder="you@hospital.in">
+            <input id="f-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@hospital.in" aria-describedby="f-email-error">
+            <span class="field-error" id="f-email-error" role="alert"></span>
           </div>
         </div>
         <div class="field">

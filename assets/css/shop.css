@@ -589,3 +589,5 @@
 
 /* One main action per page: the site-wide call and quote bar would compete with Pay */
 body:has(#cart-page, #co-form, #order-page, #rent-form:not([hidden])) .mobile-bar { display: none; }
+
+.co-area { margin: -8px 0 16px; font-size: 14px; color: var(--muted); }
