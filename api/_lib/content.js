@@ -3,6 +3,7 @@
 const { query, withTimeout } = require('./db');
 const { stripMarkers } = require('./sanitize');
 const { rootPath, readTimeOf, escHtml } = require('./text');
+const { isBuyable, isRentable } = require('./shop');
 
 const IST = 'Asia/Kolkata';
 const istDate = (d) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: IST }) : '');
@@ -57,6 +58,24 @@ function productOut(row) {
   if ((row.specifications || []).length) out.specifications = row.specifications;
   if (row.in_the_box) out.inTheBox = row.in_the_box;
   if (row.sku) out.sku = row.sku;
+  // Shop fields. Never exposed: price_max, stock_qty, rental_units, source_id.
+  if (row.kind) out.kind = row.kind;
+  if (row.subcategory) out.subcategory = row.subcategory;
+  if (row.model_number) out.modelNumber = row.model_number;
+  if (row.gst_rate !== null && row.gst_rate !== undefined) out.gstRate = Number(row.gst_rate);
+  if (row.hsn) out.hsn = row.hsn;
+  if (row.country_of_origin) out.countryOfOrigin = row.country_of_origin;
+  if (row.importer) out.importer = row.importer;
+  if (row.needs_prescription) out.needsPrescription = true;
+  if (row.brochure_url) out.brochureUrl = row.brochure_url;
+  if ((row.fits || []).length) out.fits = row.fits;
+  const rentable = isRentable(row);
+  if (rentable) {
+    out.rentPerDay = Number(row.rent_per_day);
+    out.rentalDeposit = Number(row.rental_deposit);
+  }
+  out.buyable = isBuyable(row);
+  out.rentable = rentable;
   return out;
 }
 

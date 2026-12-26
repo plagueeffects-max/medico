@@ -72,3 +72,6 @@ images/**/*.fig
 # Old CMS uploads; products, articles and pictures now live in the database and /media
 Products/
 Blog Assets/
+
+# ---------- Local database (PGlite) ----------
+.local-db/

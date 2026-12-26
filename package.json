@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "node server.js",
     "db:setup": "node scripts/db-setup.js",
-    "test:smoke": "node scripts/smoke-test.js"
+    "test:smoke": "node scripts/smoke-test.js",
+    "test:shop": "node scripts/shop-test.js"
   },
   "keywords": [],
   "author": "",
@@ -17,5 +18,8 @@
     "express": "^5.2.1",
     "node-html-parser": "^9.0.6",
     "sharp": "^0.35.5"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4"
   }
 }

@@ -5,20 +5,16 @@
  * The same Neon database is shared with other projects, so only medico_* tables are touched.
  *
  *   node scripts/db-setup.js
+ *   MEDICO_LOCAL_DB=1 node scripts/db-setup.js   (local PGlite in .local-db/, never touches Neon)
  */
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { neon } = require('@neondatabase/serverless');
+const db = require('../api/_lib/db');
 const { slugify, rootPath, readTimeOf } = require('../api/_lib/text');
 
-if (!process.env.DATABASE_URL) {
-  console.error('DATABASE_URL is not set (environment or .env).');
-  process.exit(1);
-}
-const sql = neon(process.env.DATABASE_URL);
-const q = (text, params = []) => sql.query(text, params);
+const q = (text, params = []) => db.query(text, params);
 
 /** Run a browser data script in a sandbox and return its top-level constants. */
 function loadBrowserData(file, names) {
@@ -32,6 +28,142 @@ function loadBrowserData(file, names) {
   vm.createContext(ctx);
   vm.runInContext(`${code}\n;this.__out = { ${names.map((n) => `${n}: typeof ${n} !== 'undefined' ? ${n} : null`).join(', ')} };`, ctx);
   return ctx.__out;
+}
+
+/** Shop columns and tables (docs/shop-spec.md). Additive and idempotent: a column that exists is skipped whole, constraint included. */
+async function shopSchema() {
+  const cols = [
+    `source_id VARCHAR(40) UNIQUE`,
+    `kind VARCHAR(20) NOT NULL DEFAULT 'product'`,
+    `subcategory VARCHAR(100) NOT NULL DEFAULT ''`,
+    `model_number VARCHAR(120)`,
+    `price_max NUMERIC(12,2)`,
+    `sale_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+    `stock_qty INT CHECK (stock_qty IS NULL OR stock_qty >= 0)`,
+    `rental_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+    `rent_per_day NUMERIC(12,2)`,
+    `rental_deposit NUMERIC(12,2)`,
+    `rental_units INT CHECK (rental_units IS NULL OR rental_units >= 0)`,
+    `gst_rate NUMERIC(5,2)`,
+    `hsn VARCHAR(12)`,
+    `country_of_origin VARCHAR(80)`,
+    `importer VARCHAR(300)`,
+    `needs_prescription BOOLEAN NOT NULL DEFAULT FALSE`,
+    `brochure_url VARCHAR(500)`,
+    `fits JSONB NOT NULL DEFAULT '[]'::jsonb`,
+  ];
+  for (const c of cols) await q(`ALTER TABLE medico_products ADD COLUMN IF NOT EXISTS ${c}`);
+
+  // Money is integer paise (INT holds up to about Rs 2.1 crore, far above the Rs 5,00,000 online limit).
+  await q(`CREATE TABLE IF NOT EXISTS medico_orders (
+    id VARCHAR(20) PRIMARY KEY DEFAULT ('MD' || upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8))),
+    token_hash VARCHAR(64) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending_payment'
+      CHECK (status IN ('pending_payment','paid','packed','shipped','delivered','cancelled','expired','refund_due','refunded')),
+    buyer_name VARCHAR(120) NOT NULL,
+    buyer_phone VARCHAR(20) NOT NULL,
+    buyer_email VARCHAR(200),
+    address_line1 VARCHAR(200) NOT NULL,
+    address_line2 VARCHAR(200),
+    city VARCHAR(100) NOT NULL,
+    state VARCHAR(60) NOT NULL,
+    pincode VARCHAR(6) NOT NULL,
+    buyer_gstin VARCHAR(15),
+    subtotal_paise INT NOT NULL CHECK (subtotal_paise >= 0),
+    delivery_paise INT NOT NULL DEFAULT 0 CHECK (delivery_paise >= 0),
+    total_paise INT NOT NULL CHECK (total_paise >= 0),
+    razorpay_order_id VARCHAR(60) UNIQUE,
+    idempotency_key VARCHAR(80) UNIQUE,
+    hold_expires_at TIMESTAMPTZ,
+    stock_released_at TIMESTAMPTZ,
+    consent_at TIMESTAMPTZ,
+    marketing_consent BOOLEAN NOT NULL DEFAULT FALSE,
+    paid_at TIMESTAMPTZ,
+    invoice_number VARCHAR(40),
+    courier VARCHAR(80),
+    tracking_number VARCHAR(80),
+    notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+  )`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_orders_status ON medico_orders(status, created_at DESC)`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_orders_hold ON medico_orders(hold_expires_at) WHERE status = 'pending_payment'`);
+
+  // Snapshot of what was sold; later product edits never change an old order
+  await q(`CREATE TABLE IF NOT EXISTS medico_order_items (
+    id SERIAL PRIMARY KEY,
+    order_id VARCHAR(20) NOT NULL REFERENCES medico_orders(id),
+    product_id VARCHAR(100) NOT NULL,
+    title VARCHAR(250) NOT NULL,
+    sku VARCHAR(100),
+    hsn VARCHAR(12),
+    gst_rate NUMERIC(5,2),
+    unit_price_paise INT NOT NULL CHECK (unit_price_paise >= 0),
+    qty INT NOT NULL CHECK (qty > 0)
+  )`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_order_items_order ON medico_order_items(order_id)`);
+
+  await q(`CREATE TABLE IF NOT EXISTS medico_payments (
+    id SERIAL PRIMARY KEY,
+    razorpay_payment_id VARCHAR(60) UNIQUE NOT NULL,
+    order_id VARCHAR(20) NOT NULL REFERENCES medico_orders(id),
+    amount_paise INT NOT NULL CHECK (amount_paise >= 0),
+    currency VARCHAR(3) NOT NULL DEFAULT 'INR',
+    status VARCHAR(20) NOT NULL,
+    method VARCHAR(30),
+    refunded_paise INT NOT NULL DEFAULT 0 CHECK (refunded_paise >= 0),
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+  )`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_payments_order ON medico_payments(order_id)`);
+
+  // Razorpay event id as the key: a repeated delivery is ignored. No payload is stored (it carries contact details).
+  await q(`CREATE TABLE IF NOT EXISTS medico_webhook_events (
+    id VARCHAR(80) PRIMARY KEY,
+    event VARCHAR(60) NOT NULL,
+    received_at TIMESTAMPTZ DEFAULT now(),
+    processed_at TIMESTAMPTZ
+  )`);
+
+  await q(`CREATE TABLE IF NOT EXISTS medico_rental_requests (
+    id VARCHAR(40) PRIMARY KEY DEFAULT md5(random()::text || clock_timestamp()::text),
+    product_id VARCHAR(100) NOT NULL,
+    from_date DATE NOT NULL,
+    to_date DATE NOT NULL,
+    qty INT NOT NULL DEFAULT 1 CHECK (qty > 0),
+    buyer_name VARCHAR(120) NOT NULL,
+    buyer_phone VARCHAR(20) NOT NULL,
+    buyer_email VARCHAR(200),
+    rent_paise INT NOT NULL CHECK (rent_paise >= 0),
+    deposit_paise INT NOT NULL CHECK (deposit_paise >= 0),
+    status VARCHAR(20) NOT NULL DEFAULT 'requested'
+      CHECK (status IN ('requested','confirmed','out','returned','cancelled')),
+    consent_at TIMESTAMPTZ,
+    id_type VARCHAR(30),
+    id_last4 VARCHAR(4),
+    handover_condition TEXT,
+    return_condition TEXT,
+    returned_on DATE,
+    late_fee_paise INT NOT NULL DEFAULT 0 CHECK (late_fee_paise >= 0),
+    damage_paise INT NOT NULL DEFAULT 0 CHECK (damage_paise >= 0),
+    notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now(),
+    CHECK (to_date >= from_date)
+  )`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_rental_requests_dates ON medico_rental_requests(product_id, from_date, to_date)`);
+
+  // Every stock change writes one row here, in the same transaction as the change
+  await q(`CREATE TABLE IF NOT EXISTS medico_stock_moves (
+    id SERIAL PRIMARY KEY,
+    product_id VARCHAR(100) NOT NULL,
+    change INT NOT NULL,
+    reason VARCHAR(40) NOT NULL,
+    order_id VARCHAR(20),
+    admin_note TEXT,
+    created_at TIMESTAMPTZ DEFAULT now()
+  )`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_stock_moves_product ON medico_stock_moves(product_id, created_at DESC)`);
 }
 
 async function schema() {
@@ -154,6 +286,7 @@ async function schema() {
     updated_at TIMESTAMPTZ DEFAULT now()
   )`);
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_products_order ON medico_products(sort_order, created_at)`);
+  await shopSchema();
 
   await q(`CREATE TABLE IF NOT EXISTS medico_inquiries (
     id VARCHAR(40) PRIMARY KEY DEFAULT md5(random()::text || clock_timestamp()::text),
@@ -228,10 +361,15 @@ async function starterContent() {
   }
 }
 
-async function main() {
-  console.log('Setting up medico_* tables...');
+async function setup() {
+  if (!db.hasDb()) throw new Error('DATABASE_URL is not set (environment or .env). For a local run set MEDICO_LOCAL_DB=1.');
   await schema();
   await starterContent();
+}
+
+async function main() {
+  console.log(db.isLocal() ? 'Setting up medico_* tables in the LOCAL database (.local-db/)...' : 'Setting up medico_* tables...');
+  await setup();
   const rows = await q(`SELECT table_name FROM information_schema.tables
     WHERE table_schema = 'public' AND table_name LIKE 'medico\\_%' ORDER BY table_name`);
   for (const { table_name } of rows) {
@@ -241,9 +379,14 @@ async function main() {
     console.log(`  ${table_name.padEnd(24)} ${n}`);
   }
   console.log('Done.');
+  await db.close();
 }
 
-main().catch((err) => {
-  console.error('Setup failed:', err.message);
-  process.exit(1);
-});
+module.exports = { schema, shopSchema, starterContent, setup };
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('Setup failed:', err.message);
+    process.exit(1);
+  });
+}
