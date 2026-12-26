@@ -109,7 +109,7 @@ async function stripOffer() {
   const rent = o.applies_to === 'rental' || !o.can_buy;
   // Say only what can be used today: "products and rentals" is wrong while one side is closed
   const usable = o.applies_to !== 'both' ? o.applies_to : !o.can_buy ? 'rental' : !o.can_rent ? 'sale' : 'both';
-  return { key: `${o.id}.${o.version}.${usable}`, name: o.name, text: describe({ ...o, applies_to: usable }), href: rent ? '/rental.html' : '/shop.html', link: rent ? 'See rentals' : 'See products' };
+  return { key: `${o.id}.${o.version}.${usable}`, name: o.name, text: describe({ ...o, applies_to: usable }), href: rent ? '/rental.html' : '/shop.html', link: rent ? 'See rentals' : 'See products', code: o.code || '', scope: usable };
 }
 
 // ---------- admin ----------
@@ -148,6 +148,10 @@ async function listOffers() {
   const rows = await query(
     `SELECT o.id, o.name, o.code, o.kind, o.value, o.applies_to, o.min_spend, o.max_discount, o.usage_limit, o.active, o.show_strip,
             to_char(o.starts_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS starts_on, ${lastDay('o.ends_at')} AS ends_on, ${lastDay('o.ends_at')} AS last_day, ${used()} AS uses,
+            (SELECT COALESCE(sum(discount_paise), 0) FROM medico_orders WHERE offer_id = o.id AND paid_at IS NOT NULL AND status NOT IN ('cancelled','expired','refunded','refund_due'))::float8
+              + (SELECT COALESCE(sum(discount_paise), 0) FROM medico_rental_requests WHERE offer_id = o.id AND status IN ('confirmed','out','returned'))::float8 AS given_paise,
+            (SELECT COALESCE(sum(total_paise), 0) FROM medico_orders WHERE offer_id = o.id AND paid_at IS NOT NULL AND status NOT IN ('cancelled','expired','refunded','refund_due'))::float8
+              + (SELECT COALESCE(sum(rent_paise - discount_paise), 0) FROM medico_rental_requests WHERE offer_id = o.id AND status IN ('confirmed','out','returned'))::float8 AS earned_paise,
             CASE WHEN NOT o.active THEN 'off' WHEN o.ends_at <= now() THEN 'ended' WHEN o.starts_at > now() THEN 'scheduled'
                  WHEN o.usage_limit IS NOT NULL AND ${used()} >= o.usage_limit THEN 'used_up' ELSE 'live' END AS state, o.version
        FROM medico_offers o ORDER BY o.created_at DESC`);

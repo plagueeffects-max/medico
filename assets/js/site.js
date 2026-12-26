@@ -53,7 +53,9 @@ const strip = document.getElementById('offer-strip');
 if (strip) {
   const OFF = 'medico_offer_off';
   const isOff = (key) => { try { return localStorage.getItem(OFF) === key; } catch { return false; } };
+  let shown = null;
   const paintStrip = (offer) => {
+    shown = offer;
     if (!offer || isOff(offer.key)) { strip.hidden = true; return; }
     if (strip.dataset.offer !== offer.key) {
       strip.dataset.offer = offer.key;
@@ -68,6 +70,11 @@ if (strip) {
     strip.hidden = false;
   };
   strip.addEventListener('click', (e) => {
+    // Following the offer fills its code in, so nobody has to remember and type it
+    if (e.target.closest('a') && shown && shown.code && window.MedicoCart) {
+      if (shown.scope !== 'rental') window.MedicoCart.code.set(shown.code);
+      if (shown.scope !== 'sale') window.MedicoCart.rentCode.set(shown.code);
+    }
     if (!e.target.closest('button')) return;
     strip.hidden = true;
     if (root.classList.contains('menu-open')) setMenu(true); // the header moved up: move the open menu with it

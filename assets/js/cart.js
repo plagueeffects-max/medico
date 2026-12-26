@@ -111,17 +111,22 @@
   };
 
   // The discount code typed in the cart, kept for the checkout page of this visit
-  const CODE = 'medico_code';
-  const code = {
-    get() { try { return sessionStorage.getItem(CODE) || ''; } catch { return code.memory || ''; } },
-    set(v) { code.memory = v; try { if (v) sessionStorage.setItem(CODE, v); else sessionStorage.removeItem(CODE); } catch { /* private mode */ } },
+  const keep = (key) => {
+    let memory = '';
+    return {
+      get() { try { return sessionStorage.getItem(key) || ''; } catch { return memory; } },
+      set(v) { memory = v; try { if (v) sessionStorage.setItem(key, v); else sessionStorage.removeItem(key); } catch { /* private mode */ } },
+    };
   };
+  const code = keep('medico_code');
+  const rentCode = keep('medico_rent_code');
 
   /** The "Discount code" field, for the cart and the rental form. Returns show(quote). */
   function codeBox(root, store, refresh) {
     const input = h('input', { id: `${root.id}-input`, type: 'text', maxlength: 20, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', 'aria-describedby': `${root.id}-note` });
+    input.value = store.get();
     const note = h('p', { class: 'code-note', id: `${root.id}-note`, role: 'status' });
-    const apply = () => { store.set(input.value.trim().toUpperCase()); if (input.value.trim()) refresh(); else note.textContent = 'Type your code first.'; };
+    const apply = () => { store.set(input.value.trim().toUpperCase()); refresh(); };
     const entry = h('div', { class: 'code-entry' }, h('label', { for: input.id }, 'Discount code'),
       h('div', { class: 'code-row' }, input, h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: apply }, 'Apply')));
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
@@ -132,7 +137,7 @@
       entry.hidden = Boolean(on);
       clear(note);
       if (on) note.append(`Code ${on} applied. `, h('button', { type: 'button', class: 'link-btn', onclick: () => { store.set(''); input.value = ''; refresh(); } }, 'Remove'));
-      else if (q.codeError) { note.textContent = q.codeError; store.set(''); }
+      else if (q.codeError) note.textContent = q.codeError;
       note.classList.toggle('is-error', !on && Boolean(q.codeError));
     };
   }
@@ -144,7 +149,7 @@
   };
 
   const Cart = {
-    openOrder, code, codeBox, paintDiscount,
+    openOrder, code, rentCode, codeBox, paintDiscount,
     items: read,
     count: () => read().reduce((n, i) => n + i.qty, 0),
     get persisted() { return persisted; },

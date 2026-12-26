@@ -641,6 +641,26 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.strictEqual((await okData(call('GET', 'shop-offers'))).offers.find((o) => o.id === id).on_strip, true);
     await okData(call('DELETE', 'shop-offers', undefined, { qs: `?id=${id}` }));
   });
+  await test('overview charts: days, weeks and months in India time, refunds off, only good input', async () => {
+    const { stats, periodOf } = require('../api/_lib/stats');
+    assert.deepStrictEqual(periodOf('week', '2026-03-01'), ['2026-02-23', '2026-03-02']); // a Sunday
+    assert.deepStrictEqual(periodOf('month', '2024-02-29'), ['2024-02-01', '2024-03-01']);
+    // 23:30 on 9 March and 00:30 on 10 March in India are both 9 March in UTC
+    const o = await paidOrder('o-1'); const r = await paidOrder('o-1');
+    await db.query(`UPDATE medico_orders SET paid_at = '2026-03-09T18:00:00Z', total_paise = 100000 WHERE id = $1`, [o.id]);
+    await db.query(`UPDATE medico_orders SET paid_at = '2026-03-09T19:00:00Z', total_paise = 50000 WHERE id = $1`, [r.id]);
+    await db.query(`UPDATE medico_payments SET refunded_paise = 20000 WHERE order_id = $1`, [r.id]);
+    const week = await okData(call('GET', 'stats', undefined, { qs: '?metric=sales&period=week&date=2026-03-11' }));
+    assert.deepStrictEqual([week.from, week.last, week.total, week.points.length, week.current], ['2026-03-09', '2026-03-15', 1300, 7, false]);
+    assert.deepStrictEqual(week.points.slice(0, 2).map((p) => p.n), [1000, 300]);
+    const day = await stats({ metric: 'orders', period: 'day', date: '2026-03-09' });
+    assert.strictEqual(day.points.length, 24); assert.strictEqual(day.points[23].n, 1); assert.strictEqual(day.total, 1);
+    assert.strictEqual((await stats({ metric: 'orders', period: 'day', date: '2026-03-10' })).previous, 1);
+    assert.strictEqual((await stats({ metric: 'orders', period: 'month', date: '2026-03-31' })).points.length, 31);
+    assert.strictEqual((await stats({ metric: 'enquiries', period: 'week' })).current, true);
+    for (const qs of ['?metric=toString&period=day', '?metric=sales&period=year', '?metric=sales&period=day&date=2026-02-30', '?metric=sales&period=day&date=2999-01-01', "?metric=sales&period=day&date=x'--"]) await rejected(call('GET', 'stats', undefined, { qs }), 400);
+    assert.strictEqual((await call('GET', 'stats', undefined, { login: false, qs: '?metric=sales&period=day' })).status, 401);
+  });
   await test('accountant export: a discount lowers the taxable value and both files show it', async () => {
     await prod('disc-1', { price: 1120, gst: 12, stock: 5, origin: 'India' });
     const o = await paidOrder('o-1');

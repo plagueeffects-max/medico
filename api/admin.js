@@ -18,6 +18,7 @@ const { freshNews } = require('./_lib/ai/news');
 const { catalogueFacts } = require('./_lib/ai/facts');
 const shop = require('./_lib/shop-admin');
 const offers = require('./_lib/offers');
+const { stats: statsOf } = require('./_lib/stats');
 const { searchCovers, saveCover } = require('./_lib/ai/images');
 
 const ok = (res, data, extra = {}) => send(res, 200, { ok: true, data, ...extra });
@@ -47,7 +48,8 @@ const me = (req, res, q, user) => ok(res, { email: user.sub, ai: aiConfigured() 
 /* ---------------- overview ---------------- */
 async function overview(req, res) {
   const [c] = await query(`SELECT
-      (SELECT count(*)::int FROM medico_inquiries WHERE created_at > now() - interval '7 days') AS inquiries_week,
+      (SELECT count(*)::int FROM medico_orders WHERE status = 'paid') AS orders_to_pack,
+      (SELECT count(*)::int FROM medico_rental_requests WHERE status = 'requested') AS rentals_new,
       (SELECT count(*)::int FROM medico_inquiries WHERE status = 'new') AS inquiries_new,
       (SELECT count(*)::int FROM medico_blog_posts WHERE status = 'published') AS posts_live,
       (SELECT count(*)::int FROM medico_blog_posts WHERE status = 'published' AND published_at > now() - interval '30 days') AS posts_month,
@@ -62,10 +64,10 @@ async function overview(req, res) {
   const lastRun = (await query(`SELECT r.*, p.slug, p.title FROM medico_blog_runs r LEFT JOIN medico_blog_posts p ON p.id = r.post_id ORDER BY r.created_at DESC LIMIT 1`))[0] || null;
   const review = await query(`SELECT id, title, status, created_at, ai_generated FROM medico_blog_posts WHERE status = 'draft' OR (ai_generated AND reviewed_at IS NULL) ORDER BY created_at DESC LIMIT 6`);
   const inquiries = await query(`SELECT id, name, phone, interest, status, created_at FROM medico_inquiries ORDER BY created_at DESC LIMIT 5`);
-  const daily = await query(`SELECT to_char(d, 'YYYY-MM-DD') AS day, (SELECT count(*)::int FROM medico_inquiries WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = d) AS n
-    FROM generate_series((now() AT TIME ZONE 'Asia/Kolkata')::date - 13, (now() AT TIME ZONE 'Asia/Kolkata')::date, interval '1 day') AS d`);
-  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, daily, ai: aiConfigured() });
+  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, ai: aiConfigured() });
 }
+
+const stats = async (req, res, q) => (req.method === 'GET' ? ok(res, await statsOf(q)) : methodNot(res));
 
 /* ---------------- posts ---------------- */
 function postFields(b) {
@@ -465,7 +467,7 @@ async function shopSettings(req, res, q, user) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-offers': shopOffers, 'shop-settings': shopSettings, login, logout, me, overview, posts, preview, writer, covers, products, inquiries, media, settings, copy };
+const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-offers': shopOffers, 'shop-settings': shopSettings, login, logout, me, overview, stats, posts, preview, writer, covers, products, inquiries, media, settings, copy };
 const PUBLIC = new Set(['login', 'logout']);
 
 /** Same-origin check for state-changing requests (SameSite=Lax plus this blocks CSRF). */

@@ -58,6 +58,7 @@
   Object.assign(ICONS, {
     more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
     chevronRight: '<path d="M9 6l6 6-6 6"/>',
+    chevronLeft: '<path d="M15 6l-6 6 6 6"/>',
     undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
     orders: '<path d="M6 2l-2 4v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6l-2-4z"/><path d="M4 6h16M16 10a4 4 0 0 1-8 0"/>',
     rentals: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
@@ -400,28 +401,106 @@
     return { show: (on) => { bar.hidden = !on; document.body.classList.toggle('has-savebar', on); }, el: bar };
   }
 
-  /* ---------------- 14-day sparkline ---------------- */
-  function renderMiniSparkline(daily) {
-    const max = Math.max(3, ...daily.map((x) => x.n || 0));
-    const N = daily.length || 14;
-    const W = 220; const H = 26; const step = W / N;
-    const barW = Math.max(6, Math.min(10, step * 0.62));
-    const base = H - 2;
-    const bars = daily.map((x, i) => {
-      const val = x.n || 0;
-      const barX = i * step + (step - barW) / 2;
-      const d = new Date(`${x.day}T00:00:00`);
-      const tip = `${isNaN(d) ? x.day : d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}: ${plural(val, 'enquiry', 'enquiries')}`;
-      const bh = val ? Math.max(5, (val / max) * (H - 6)) : 3;
-      return `<g><title>${h(tip)}</title><rect class="kpi-spark-bar${val ? ' is-active' : ''}${i === N - 1 ? ' is-today' : ''}" x="${barX.toFixed(1)}" y="${(base - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5"/></g>`;
-    }).join('');
-    return `<svg class="kpi-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Enquiries per day, last 14 days">${bars}</svg>`;
+  /* ---------------- Charts ---------------- */
+  const CHARTS = [
+    { metric: 'sales', title: 'Shop sales', money: true, none: 'No sales', note: 'Paid online, refunds taken off', href: '#orders' },
+    { metric: 'orders', title: 'Paid orders', one: 'order', many: 'orders', none: 'No orders', href: '#orders' },
+    { metric: 'rentals', title: 'Rental requests', one: 'request', many: 'requests', none: 'No rental requests', href: '#rentals' },
+    { metric: 'enquiries', title: 'Enquiries', one: 'enquiry', many: 'enquiries', none: 'No enquiries', href: '#inquiries/all' },
+  ];
+  const PERIODS = { day: 'Day', week: 'Week', month: 'Month' };
+  const utc = (s) => new Date(`${s.slice(0, 10)}T00:00:00Z`);
+  const dateText = (s, o) => utc(s).toLocaleDateString('en-IN', { timeZone: 'UTC', ...o });
+  const shiftDay = (s, n) => new Date(+utc(s) + n * 864e5).toISOString().slice(0, 10);
+  const todayIst = () => new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
+  const hourText = (n) => `${n % 12 || 12} ${n < 12 ? 'am' : 'pm'}`;
+  const rupees = (n) => `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+  const rupeesShort = (n) => (n >= 1e7 ? `₹${+(n / 1e7).toFixed(1)}Cr` : n >= 1e5 ? `₹${+(n / 1e5).toFixed(1)}L` : n >= 1e3 ? `₹${+(n / 1e3).toFixed(1)}K` : `₹${n}`);
+  /** A round top for the scale, whose half is round too. */
+  const niceMax = (v) => { const p = 10 ** Math.floor(Math.log10(Math.max(v, 2))); return [1, 2, 4, 6, 8, 10].map((m) => m * p).find((m) => m >= v && m >= 2) || 10 * p; };
+
+  function rangeText(d) {
+    if (d.period === 'day') return dateText(d.from, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    if (d.period === 'month') return dateText(d.from, { month: 'long', year: 'numeric' });
+    const same = d.from.slice(0, 7) === d.last.slice(0, 7);
+    return `${dateText(d.from, same ? { day: 'numeric' } : { day: 'numeric', month: 'short' })} to ${dateText(d.last, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  }
+
+  function mountChart(box, c) {
+    let period = 'week'; let date = todayIst(); let seq = 0; let data = null;
+    const show = (n) => (c.money ? rupees(n) : plural(n, c.one, c.many));
+    box.innerHTML = `
+      <div class="chart-head"><h3><a href="${c.href}">${h(c.title)}</a></h3>
+        <select class="select" data-period aria-label="${h(c.title)}: show by">${Object.entries(PERIODS).map(([v, t]) => `<option value="${v}"${v === period ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="chart-sum" aria-live="polite"><strong data-total>&nbsp;</strong><span data-prev></span></div>
+      <div class="chart-plot" data-plot tabindex="0" role="group" aria-label="${h(c.title)} chart. Use the left and right arrow keys to read each bar."></div>
+      <div class="chart-foot">
+        <button class="btn btn-sm btn-icon" data-step="-1" aria-label="Earlier">${icon('chevronLeft')}</button><span data-range></span><button class="btn btn-sm btn-icon" data-step="1" aria-label="Later">${icon('chevronRight')}</button>
+        <label class="chart-date"><span>Go to</span><input class="input" type="date" data-date min="2000-01-01" max="${todayIst()}"></label>
+      </div>`;
+    const plot = $('[data-plot]', box);
+    const barName = (p) => (data.period === 'day' ? `${hourText(+p.at.slice(11, 13))} to ${hourText((+p.at.slice(11, 13) + 1) % 24)}` : dateText(p.at, { weekday: 'short', day: 'numeric', month: 'short' }));
+    const axisName = (p, i) => {
+      if (data.period === 'day') return i % 6 === 0 ? hourText(i) : '';
+      if (data.period === 'week') return dateText(p.at, { weekday: 'short' });
+      return i % 7 === 0 ? String(i + 1) : '';
+    };
+    function draw() {
+      const top = niceMax(Math.max(...data.points.map((p) => p.n)));
+      const mark = (n) => (c.money ? rupeesShort(n) : n);
+      const word = PERIODS[data.period].toLowerCase();
+      $('[data-total]', box).textContent = c.money ? rupees(data.total) : data.total;
+      $('[data-prev]', box).textContent = `${data.current ? 'so far. ' : ''}${data.period === 'day' ? 'Day' : `${PERIODS[data.period]}`} before: ${c.money ? rupees(data.previous) : data.previous}`;
+      $('[data-range]', box).textContent = rangeText(data);
+      $('[data-step="1"]', box).disabled = data.current;
+      $('[data-date]', box).value = date;
+      const n = data.points.length;
+      plot.innerHTML = `<div class="chart-grid" aria-hidden="true">${data.total ? `<span style="bottom:100%">${mark(top)}</span><span style="bottom:50%">${mark(top / 2)}</span>` : ''}<span style="bottom:0">0</span></div>
+        <div class="chart-bars" aria-hidden="true">${data.points.map((p, i) => `<div class="chart-col${i < n * 0.2 ? ' is-start' : i >= n * 0.8 ? ' is-end' : ''}"><i style="height:${p.n > 0 ? Math.max(1.5, (p.n / top) * 100).toFixed(2) : 0}%"></i>${p.ahead ? '' : `<span class="chart-tip" style="bottom:calc(${((p.n / top) * 100).toFixed(2)}% + 8px)"><b>${h(show(p.n))}</b>${h(barName(p))}</span>`}</div>`).join('')}
+          ${data.total ? '' : `<p class="chart-none">${h(c.none)} ${data.current ? `this ${word}` : `in this ${word}`}</p>`}</div>
+        <div class="chart-axis" aria-hidden="true">${data.points.map((p, i) => `<span>${h(axisName(p, i))}</span>`).join('')}</div>
+        <table class="visually-hidden"><caption>${h(c.title)}, ${h(rangeText(data))}</caption><tbody>${data.points.filter((p) => !p.ahead).map((p) => `<tr><th scope="row">${h(barName(p))}</th><td>${h(show(p.n))}</td></tr>`).join('')}</tbody></table>`;
+    }
+    async function load() {
+      const mine = ++seq;
+      box.setAttribute('aria-busy', 'true');
+      try {
+        const r = await api('GET', `stats?metric=${c.metric}&period=${period}&date=${date}`);
+        if (mine !== seq || !box.isConnected) return;
+        data = r.data; draw();
+      } catch (err) {
+        if (mine !== seq || !box.isConnected) return;
+        plot.innerHTML = `<div class="chart-none"><p>${h(friendly(err.message))}</p><button class="btn btn-sm" data-again>Try again</button></div>`;
+        $('[data-again]', plot).onclick = load;
+      }
+      box.removeAttribute('aria-busy');
+    }
+    $('[data-period]', box).onchange = (e) => { period = e.target.value; load(); };
+    $$('[data-step]', box).forEach((b) => { b.onclick = () => {
+      if (!data) return;
+      const next = b.dataset.step === '1' ? shiftDay(data.last, 1) : shiftDay(data.from, -1);
+      date = next > todayIst() ? todayIst() : next;
+      load();
+    }; });
+    $('[data-date]', box).onchange = (e) => { if (e.target.value && e.target.validity.valid) { date = e.target.value; load(); } };
+    // Arrow keys read the bars one by one, like moving the mouse over them
+    plot.onkeydown = (e) => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      const cols = $$('.chart-col', plot).filter((x) => $('.chart-tip', x));
+      if (!cols.length) return;
+      e.preventDefault();
+      const at = cols.findIndex((x) => x.classList.contains('is-on'));
+      const to = at < 0 ? (e.key === 'ArrowRight' ? 0 : cols.length - 1) : Math.min(cols.length - 1, Math.max(0, at + (e.key === 'ArrowRight' ? 1 : -1)));
+      cols.forEach((x, i) => x.classList.toggle('is-on', i === to));
+    };
+    plot.onblur = () => $$('.is-on', plot).forEach((x) => x.classList.remove('is-on'));
+    load();
   }
 
   /* ---------------- Overview ---------------- */
   views.overview = async (el) => {
     setHeader('Overview', `<a class="btn btn-primary" href="#writer">${icon('writer')}<span class="desktop-only">Write with AI</span></a>`);
-    el.innerHTML = `<div class="todo-grid">${'<div class="todo-card"><div class="skel" style="width:50%;height:20px"></div><div class="skel" style="width:80%;margin-top:12px"></div><div class="skel" style="width:40%;height:36px;margin-top:16px"></div></div>'.repeat(2)}</div><div class="kpi-grid">${'<div class="kpi-card"><div class="skel" style="width:50%"></div><div class="skel" style="height:28px;width:30%;margin-top:10px"></div></div>'.repeat(4)}</div>`;
+    el.innerHTML = `<div class="todo-grid">${'<div class="todo-card"><div class="skel" style="width:50%;height:20px"></div><div class="skel" style="width:80%;margin-top:12px"></div><div class="skel" style="width:40%;height:36px;margin-top:16px"></div></div>'.repeat(2)}</div><div class="chart-grid-2">${'<div class="card chart-card"><div class="skel" style="width:40%"></div><div class="skel" style="height:200px;margin-top:16px"></div></div>'.repeat(4)}</div>`;
 
     const { data: d } = await api('GET', 'overview');
     if (!el.isConnected) return;
@@ -434,6 +513,8 @@
 
     const todos = [];
     if (d.inquiries_new) todos.push({ icon: 'inquiries', title: `${plural(d.inquiries_new, 'new enquiry', 'new enquiries')}`, text: 'People asked about your products or services. Call or WhatsApp them back.', href: '#inquiries', btn: 'Open enquiries' });
+    if (d.orders_to_pack) todos.push({ icon: 'orders', title: `${plural(d.orders_to_pack, 'order')} to pack`, text: 'Paid and waiting to be packed and shipped.', href: '#orders', btn: 'Open orders' });
+    if (d.rentals_new) todos.push({ icon: 'rentals', title: `${plural(d.rentals_new, 'rental request')} to confirm`, text: 'Call the customer, agree the dates, then confirm the booking.', href: '#rentals', btn: 'Open rentals' });
     if (waiting) todos.push({ icon: 'articles', title: `${plural(waiting, 'article')} waiting for you`, text: 'Read the draft, fix anything highlighted in yellow, then publish.', href: '#articles/review', btn: 'Review now' });
 
     el.innerHTML = `
@@ -443,13 +524,11 @@
         ${todos.length ? '' : `<div class="todo-card"><div class="todo-icon">${icon('checkCircle')}</div><div class="todo-body"><strong>You are all caught up</strong><span>No new enquiries and no articles waiting. A good time to write something new.</span></div><a class="btn btn-primary" href="#writer">${icon('writer')}Write an article</a></div>`}
       </div>
 
-      <h3 class="section-title">At a glance</h3>
-      <div class="kpi-grid">
-        <a class="kpi-card" href="#inquiries/all">
-          <span class="kpi-title">Enquiries this week</span>
-          <div class="kpi-val" data-counter="${d.inquiries_week}">${d.inquiries_week}</div>
-          <div class="kpi-spark-wrap" title="Enquiries per day, last 14 days">${renderMiniSparkline(d.daily)}</div>
-        </a>
+      <h3 class="section-title">Activity</h3>
+      <div class="chart-grid-2">${CHARTS.map((c) => `<section class="card chart-card" data-chart="${c.metric}"></section>`).join('')}</div>
+
+      <h3 class="section-title">Website</h3>
+      <div class="kpi-grid kpi-grid-3">
         <a class="kpi-card" href="#articles/live">
           <span class="kpi-title">Articles on the website</span>
           <div class="kpi-val" data-counter="${d.posts_live}">${d.posts_live}</div>
@@ -502,7 +581,8 @@
       </div>
 
       ${!d.ai && !hidden('ai') ? `<div class="notice" data-banner="ai">${icon('info')}<span><strong>The AI writer is not switched on.</strong> Ask your web developer to add the AI key. Everything else works normally.</span><button type="button" class="btn btn-ghost btn-icon btn-sm" data-dismiss="ai" aria-label="Hide this message">${icon('x')}</button></div>` : ''}
-    `;
+    `;    CHARTS.forEach((c) => mountChart($(`[data-chart="${c.metric}"]`, el), c));
+
 
     $$('[data-dismiss]', el).forEach((btn) => {
       btn.onclick = () => { try { sessionStorage.setItem(`medico_dismiss_${btn.dataset.dismiss}`, '1'); } catch { /* private mode */ } btn.closest('[data-banner]').remove(); };

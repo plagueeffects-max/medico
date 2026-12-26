@@ -100,7 +100,7 @@
         <tr data-id="${h(o.id)}"><td class="title-cell">${h(o.name)}<small>${h(o.summary)}</small></td>
         <td data-label="Code">${o.code ? h(o.code) : '<span class="muted">applies by itself</span>'}</td>
         <td data-label="Status">${badge(...STATE[o.state])}</td>
-        <td class="num" data-label="Used">${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}</td>
+        <td class="num" data-label="Used">${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}${o.given_paise ? `<small class="muted">${h(rs(o.given_paise))} off ${h(rs(o.earned_paise + o.given_paise))}</small>` : ''}</td>
         <td class="small" data-label="On the website">${o.on_strip ? 'Showing at the top of every page' : o.show_strip && o.state === 'live' ? '<span class="muted">Not showing: the shop is closed, nothing is open for booking, or a newer offer is showing</span>' : '<span class="muted">No</span>'}</td>
         <td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
     },

@@ -87,8 +87,8 @@
       return dayCount(from, to);
     }
     // The server prices the rental, so the total here is the one staff will see
-    let price = null; let failed = false; let seq = 0; let timer = 0; let codeText = '';
-    const code = { get: () => codeText, set: (v) => { codeText = v; } };
+    let price = null; let failed = false; let seq = 0; let timer = 0;
+    const code = C.rentCode;
     const showCode = C.codeBox($('rent-code'), code, () => paint());
     function draw() {
       const days = price ? price.days : 0;
@@ -109,7 +109,7 @@
       const days = span();
       if (!days || days > MAX_DAYS || $('r-from').value < today) { price = null; failed = false; draw(); return; }
       timer = setTimeout(async () => {
-        const res = await api('rental-quote', { method: 'POST', body: { productId: product.id, from: $('r-from').value, to: $('r-to').value, qty: qty(), code: codeText } });
+        const res = await api('rental-quote', { method: 'POST', body: { productId: product.id, from: $('r-from').value, to: $('r-to').value, qty: qty(), code: code.get() } });
         if (mine !== seq) return;
         price = res.ok ? res.data : null;
         failed = !res.ok;
@@ -209,7 +209,7 @@
           from: $('r-from').value,
           to: $('r-to').value,
           qty: qty(),
-          code: codeText,
+          code: code.get(),
           expectedTotalPaise: price ? price.totalPaise : 0, // 0: no total seen yet, so the server sends one back to check
           buyer: { name: $('r-name').value.trim(), phone: $('r-phone').value.trim(), email: $('r-email').value.trim() },
           consent: { data: true },
@@ -222,6 +222,7 @@
       if (!res.ok) return serverError(res);
 
       const d = res.data;
+      code.set('');
       form.hidden = true;
       $('rent-done').hidden = false;
       $('rent-done-text').textContent = 'Thank you. This is a request, so nothing has been reserved or charged yet. Our staff will call the number you gave to confirm availability, the dates and how to pay.';
