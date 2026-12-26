@@ -1,0 +1,704 @@
+/**
+ * Shop API tests: orders, stock holds, Razorpay (fake), webhooks, rentals.
+ * In-memory PGlite and a fake Razorpay client. No network, no .env, no Neon.
+ *   node scripts/shop-api-test.js
+ */
+const assert = require('assert');
+const crypto = require('crypto');
+const Module = require('module');
+const { Readable } = require('stream');
+
+process.env.MEDICO_LOCAL_DB = '1';
+process.env.MEDICO_LOCAL_DB_DIR = 'memory';
+process.env.DATABASE_URL = 'postgres://user:pass@neon.invalid/db';
+process.env.RAZORPAY_KEY_ID = 'rzp_test_fakefakefake';
+process.env.RAZORPAY_KEY_SECRET = 'fake_key_secret';
+process.env.RAZORPAY_WEBHOOK_SECRET = 'fake_webhook_secret';
+delete process.env.RAZORPAY_MODE;
+
+// No network, no Neon driver.
+let networkCalls = 0;
+globalThis.fetch = () => { networkCalls += 1; throw new Error('network call in a test'); };
+const origLoad = Module._load;
+Module._load = function (request, ...rest) {
+  if (request === '@neondatabase/serverless') throw new Error('Neon driver loaded in local mode');
+  return origLoad.call(this, request, ...rest);
+};
+
+const db = require('../api/_lib/db');
+const { setup } = require('./db-setup');
+const { saveSettings } = require('../api/_lib/settings');
+const rz = require('../api/_lib/shop-razorpay');
+const orders = require('../api/_lib/shop-orders');
+const rental = require('../api/_lib/shop-rental');
+const shopApi = require('../api/shop');
+const { CSP } = require('../api/_lib/headers');
+
+// ---------- fake Razorpay ----------
+const fake = {
+  orders: new Map(), payments: new Map(), n: 0, down: false,
+  async createOrder(o) {
+    if (this.down) throw new Error('razorpay down');
+    const id = `order_F${++this.n}`;
+    this.orders.set(id, { id, ...o });
+    return { id, amount: o.amount, currency: o.currency };
+  },
+  async fetchPayment(id) { if (!this.payments.has(id)) throw new Error('no such payment'); return { ...this.payments.get(id) }; },
+  async fetchOrderPayments(orderId) { if (this.down) throw new Error('razorpay down'); return [...this.payments.values()].filter((p) => p.order_id === orderId).map((p) => ({ ...p })); },
+  /** Pretend the customer paid on Razorpay's page. */
+  pay(orderId, over = {}) {
+    const o = this.orders.get(orderId);
+    const p = { id: `pay_F${++this.n}`, order_id: orderId, amount: o.amount, currency: 'INR', status: 'captured', method: 'upi', amount_refunded: 0, ...over };
+    this.payments.set(p.id, p);
+    return p;
+  },
+};
+rz.setClient(fake);
+
+const sign = (secret, data) => crypto.createHmac('sha256', secret).update(data).digest('hex');
+const checkoutSig = (orderId, payId) => sign(process.env.RAZORPAY_KEY_SECRET, `${orderId}|${payId}`);
+
+let evtN = 0;
+function webhook(event, payload, { secret = process.env.RAZORPAY_WEBHOOK_SECRET, id } = {}) {
+  const raw = JSON.stringify({ event, payload });
+  return { raw, headers: { 'x-razorpay-signature': sign(secret, raw), 'x-razorpay-event-id': id || `evt_${++evtN}` } };
+}
+const payEvt = (event, p, o) => webhook(event, { payment: { entity: p } }, o);
+
+// ---------- helpers ----------
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try { await fn(); passed += 1; console.log(`  ok   ${name}`); }
+  catch (e) { failed += 1; console.log(`  FAIL ${name}\n       ${e.stack.split('\n').slice(0, 6).join('\n       ')}`); }
+}
+const rejectsWith = async (p, code) => {
+  try { await p; } catch (e) { assert.strictEqual(e.code, code, `expected code ${code}, got ${e.code}: ${e.message}`); return e; }
+  assert.fail(`expected rejection ${code}`);
+};
+
+let seq = 0;
+const nextIp = () => `ip-${++seq}`;
+const nextPhone = () => `9${String(800000000 + (++seq)).padStart(9, '0')}`;
+const addr = { line1: '12 Test Road, Shergarhi', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190008' };
+
+async function addProduct(id, { price = 1499, stock = 5, sale = true, gst = 12, origin = 'India', rent } = {}) {
+  await db.query(
+    `INSERT INTO medico_products (id, title, price, sale_enabled, stock_qty, gst_rate, country_of_origin, sku, hsn,
+       rental_enabled, rent_per_day, rental_deposit, rental_units)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'9018',$9,$10,$11,$12)`,
+    [id, `Product ${id}`, price, sale, stock, gst, origin, `SKU-${id}`, Boolean(rent), rent ? rent.perDay : null, rent ? rent.deposit : null, rent ? rent.units : null]
+  );
+}
+const stockOf = async (id) => (await db.query(`SELECT stock_qty FROM medico_products WHERE id = $1`, [id]))[0].stock_qty;
+const orderRow = async (id) => (await db.query(`SELECT * FROM medico_orders WHERE id = $1`, [id]))[0];
+const movesSum = async (id) => (await db.query(`SELECT COALESCE(sum(change),0)::int AS s, count(*)::int AS n FROM medico_stock_moves WHERE product_id = $1`, [id]))[0];
+
+/** Quote then order, like the browser does. */
+async function place(items, o = {}) {
+  const q = await orders.quote({ items });
+  return orders.createOrder({
+    items, buyer: { name: 'Test Buyer', phone: o.phone || nextPhone(), email: '' }, address: addr,
+    expectedTotalPaise: o.expected ?? q.totalPaise, idempotencyKey: o.key || `key-${crypto.randomBytes(6).toString('hex')}`,
+    consent: true, buyerGstin: o.gstin,
+  }, o.ip || nextIp());
+}
+const expire = (id) => db.query(`UPDATE medico_orders SET hold_expires_at = now() - interval '1 minute' WHERE id = $1`, [id]);
+
+function mockRes() {
+  const r = { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, getHeader(k) { return this.headers[k.toLowerCase()]; }, end(b) { this.body = b; } };
+  return r;
+}
+/** Drive api/shop.js like the platform does. `raw` is delivered as a stream (bodyParser off). */
+async function http(method, url, raw, headers = {}) {
+  const req = Readable.from(raw ? [Buffer.from(raw)] : []);
+  Object.assign(req, { method, url, headers: { 'content-type': 'application/json', ...headers } });
+  const res = mockRes();
+  await shopApi(req, res);
+  return { status: res.statusCode, json: JSON.parse(res.body || '{}'), headers: res.headers };
+}
+
+(async () => {
+  await setup();
+  await saveSettings({ shop_open: true });
+
+  await test('route table: unknown route 404, GET on a POST route 405, order needs a token', async () => {
+    assert.strictEqual((await http('POST', '/api/shop/nope', '{}')).status, 404);
+    assert.strictEqual((await http('GET', '/api/shop/quote')).status, 405);
+    const r = await http('GET', '/api/shop/order?id=MDNOPE&t=x');
+    assert.strictEqual(r.status, 404);
+    assert.strictEqual(r.json.success, false);
+  });
+
+  await test('CSP allows Razorpay checkout, frame and API hosts', async () => {
+    for (const host of ['https://checkout.razorpay.com', 'https://api.razorpay.com', 'https://lumberjack.razorpay.com']) assert.ok(CSP.includes(host), host);
+  });
+
+  await test('a live key is refused unless RAZORPAY_MODE=live', async () => {
+    const saved = process.env.RAZORPAY_KEY_ID;
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_abcdef';
+    try { assert.throws(() => rz.config(), /RAZORPAY_MODE/); } finally { process.env.RAZORPAY_KEY_ID = saved; }
+    assert.doesNotThrow(() => rz.config());
+  });
+
+  // ---------- quote ----------
+  await addProduct('q-ok', { stock: 5 });
+  await addProduct('q-nostock', { stock: 0 });
+  await addProduct('q-unconfirmed', { sale: false });
+  await addProduct('q-nogst', { gst: null });
+  await addProduct('q-big', { price: 600000, stock: 1 });
+
+  await test('quote: prices come from the database; unbuyable items get a reason', async () => {
+    const q = await orders.quote({ items: [{ id: 'q-ok', qty: 2 }, { id: 'q-nostock', qty: 1 }, { id: 'q-unconfirmed', qty: 1 }, { id: 'q-nogst', qty: 1 }, { id: 'nope', qty: 1 }] });
+    const by = Object.fromEntries(q.items.map((i) => [i.id, i]));
+    assert.strictEqual(by['q-ok'].unitPaise, 149900);
+    assert.strictEqual(by['q-ok'].linePaise, 299800);
+    assert.strictEqual(by['q-nostock'].reason, 'out_of_stock');
+    assert.strictEqual(by['q-unconfirmed'].reason, 'quote_only');
+    assert.strictEqual(by['q-nogst'].reason, 'quote_only');
+    assert.strictEqual(by.nope.reason, 'not_found');
+    assert.strictEqual(q.canOrder, false);
+  });
+
+  await test('quote: quantity cap per item and the Rs 5,00,000 limit', async () => {
+    const cap = await orders.quote({ items: [{ id: 'q-ok', qty: 11 }] });
+    assert.strictEqual(cap.items[0].reason, 'qty_limit');
+    const big = await orders.quote({ items: [{ id: 'q-big', qty: 1 }] });
+    assert.strictEqual(big.overLimit, true);
+    assert.strictEqual(big.canOrder, false);
+    await rejectsWith(place([{ id: 'q-big', qty: 1 }]), 'over_limit');
+  });
+
+  await test('quote: delivery charge and free-delivery threshold', async () => {
+    await saveSettings({ shop_delivery_charge: 100, shop_free_delivery_above: 2500 });
+    const one = await orders.quote({ items: [{ id: 'q-ok', qty: 1 }] });
+    assert.strictEqual(one.deliveryPaise, 10000);
+    assert.strictEqual(one.totalPaise, 149900 + 10000);
+    const two = await orders.quote({ items: [{ id: 'q-ok', qty: 2 }] });
+    assert.strictEqual(two.deliveryPaise, 0);
+    await saveSettings({ shop_delivery_charge: 0, shop_free_delivery_above: 0 });
+  });
+
+  await test('shop closed: no orders', async () => {
+    await saveSettings({ shop_open: false });
+    try { await rejectsWith(place([{ id: 'q-ok', qty: 1 }]), 'shop_closed'); } finally { await saveSettings({ shop_open: true }); }
+  });
+
+  await test('order validation: phone, PIN, state, GSTIN, consent', async () => {
+    const base = { items: [{ id: 'q-ok', qty: 1 }], buyer: { name: 'Ab', phone: '9419008453' }, address: addr, expectedTotalPaise: 149900, idempotencyKey: 'validation-key-1', consent: true };
+    await rejectsWith(orders.createOrder({ ...base, buyer: { name: 'Ab', phone: '12345' } }, 'v'), 'bad_buyer');
+    await rejectsWith(orders.createOrder({ ...base, address: { ...addr, pincode: '12' } }, 'v'), 'bad_buyer');
+    await rejectsWith(orders.createOrder({ ...base, address: { ...addr, state: 'Narnia' } }, 'v'), 'bad_buyer');
+    await rejectsWith(orders.createOrder({ ...base, buyerGstin: 'BADGSTIN' }, 'v'), 'bad_buyer');
+    await rejectsWith(orders.createOrder({ ...base, consent: false }, 'v'), 'consent_required');
+    assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_orders WHERE idempotency_key = 'validation-key-1'`))[0].n, 0);
+  });
+
+  // ---------- the money and stock tests ----------
+  await test('two buyers for the last unit: exactly one wins, stock never negative', async () => {
+    await addProduct('last-1', { stock: 1 });
+    const items = [{ id: 'last-1', qty: 1 }];
+    const results = await Promise.allSettled([place(items), place(items)]);
+    const won = results.filter((r) => r.status === 'fulfilled');
+    const lost = results.filter((r) => r.status === 'rejected');
+    assert.strictEqual(won.length, 1);
+    assert.strictEqual(lost.length, 1);
+    assert.ok(['stock_changed', 'item_unavailable'].includes(lost[0].reason.code), lost[0].reason.code);
+    assert.strictEqual(await stockOf('last-1'), 0);
+    const m = await movesSum('last-1');
+    assert.deepStrictEqual([m.s, m.n], [-1, 1]);
+  });
+
+  await test('same request twice returns the same order and reserves stock once', async () => {
+    await addProduct('idem-1', { stock: 3 });
+    const items = [{ id: 'idem-1', qty: 1 }];
+    const key = 'idem-key-12345';
+    const phone = nextPhone(); const ip = nextIp();
+    const a = await place(items, { key, phone, ip });
+    const b = await place(items, { key, phone, ip });
+    assert.strictEqual(b.orderId, a.orderId);
+    assert.strictEqual(b.razorpayOrderId, a.razorpayOrderId);
+    assert.strictEqual(b.token, a.token);
+    assert.strictEqual(await stockOf('idem-1'), 2);
+    assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_orders WHERE idempotency_key = $1`, [key]))[0].n, 1);
+    assert.strictEqual(fake.orders.size, new Set([...fake.orders.keys()]).size);
+    // the same key racing itself
+    const key2 = 'idem-key-race-1';
+    const race = await Promise.all([place(items, { key: key2, phone, ip }), place(items, { key: key2, phone, ip })]);
+    assert.strictEqual(race[0].orderId, race[1].orderId);
+    assert.strictEqual(await stockOf('idem-1'), 1);
+  });
+
+  await test('changed price: the order is rejected with the new total and nothing is reserved', async () => {
+    await addProduct('price-1', { stock: 3, price: 1000 });
+    const q = await orders.quote({ items: [{ id: 'price-1', qty: 1 }] });
+    await db.query(`UPDATE medico_products SET price = 1100 WHERE id = 'price-1'`);
+    const e = await rejectsWith(orders.createOrder({
+      items: [{ id: 'price-1', qty: 1 }], buyer: { name: 'Test Buyer', phone: nextPhone() }, address: addr,
+      expectedTotalPaise: q.totalPaise, idempotencyKey: 'price-key-1234', consent: true,
+    }, nextIp()), 'price_changed');
+    assert.strictEqual(e.extra.newTotalPaise, 110000);
+    assert.strictEqual(await stockOf('price-1'), 3);
+  });
+
+  await test('browser-supplied prices are ignored (extra fields change nothing)', async () => {
+    await addProduct('price-2', { stock: 3, price: 2000 });
+    const o = await place([{ id: 'price-2', qty: 1, price: 1, unitPaise: 1 }]);
+    assert.strictEqual(o.amountPaise, 200000);
+    assert.strictEqual(fake.orders.get(o.razorpayOrderId).amount, 200000);
+  });
+
+  await test('partial stock: second item out of stock aborts the whole transaction', async () => {
+    await addProduct('multi-a', { stock: 5 });
+    await addProduct('multi-b', { stock: 1 });
+    const items = [{ id: 'multi-a', qty: 2 }, { id: 'multi-b', qty: 1 }];
+    const q = await orders.quote({ items });
+    // someone else takes the last multi-b between our quote and our order
+    await db.query(`UPDATE medico_products SET stock_qty = 0 WHERE id = 'multi-b'`);
+    const before = (await db.query(`SELECT count(*)::int AS n FROM medico_orders`))[0].n;
+    await rejectsWith(orders.createOrder({
+      items, buyer: { name: 'Test Buyer', phone: nextPhone() }, address: addr, expectedTotalPaise: q.totalPaise, idempotencyKey: 'multi-key-1234', consent: true,
+    }, nextIp()), 'item_unavailable');
+    assert.strictEqual(await stockOf('multi-a'), 5, 'first item must not stay reserved');
+    assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_orders`))[0].n, before);
+    assert.strictEqual((await movesSum('multi-a')).n, 0);
+    assert.strictEqual(await stockOf('multi-b'), 0);
+  });
+
+  await test('partial stock inside the transaction: item 1 is reserved, item 2 fails in SQL, everything rolls back', async () => {
+    await addProduct('tx-a', { stock: 5 });
+    await addProduct('tx-b', { stock: 1 });
+    const order = ['INSERT INTO medico_orders (id, token_hash, buyer_name, buyer_phone, address_line1, city, state, pincode, subtotal_paise, total_paise) VALUES (\'MDTXTEST\',\'h\',\'n\',\'+919999999999\',\'a\',\'c\',\'s\',\'190008\',1,1)'];
+    await assert.rejects(
+      db.transaction([order, orders.reserveStatement('tx-a', 2, '1499', 'MDTXTEST'), orders.reserveStatement('tx-b', 2, '1499', 'MDTXTEST')]),
+      /division by zero/i
+    );
+    assert.strictEqual(await stockOf('tx-a'), 5);
+    assert.strictEqual(await stockOf('tx-b'), 1);
+    assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_orders WHERE id = 'MDTXTEST'`))[0].n, 0);
+    assert.strictEqual((await movesSum('tx-a')).n, 0);
+    // the price guard: a changed price also aborts
+    await assert.rejects(db.transaction([orders.reserveStatement('tx-a', 1, '1.00', 'MDTXTEST')]), /division by zero/i);
+    assert.strictEqual(await stockOf('tx-a'), 5);
+  });
+
+  await test('partial stock race through createOrder: whoever loses leaves nothing behind', async () => {
+    await addProduct('race-a', { stock: 5 });
+    await addProduct('race-b', { stock: 1 });
+    const items = [{ id: 'race-a', qty: 2 }, { id: 'race-b', qty: 1 }];
+    const q = await orders.quote({ items });
+    const [x, y] = await Promise.allSettled([
+      place([{ id: 'race-b', qty: 1 }]),
+      orders.createOrder({ items, buyer: { name: 'Test Buyer', phone: nextPhone() }, address: addr, expectedTotalPaise: q.totalPaise, idempotencyKey: 'race-key-1234', consent: true }, nextIp()),
+    ]);
+    assert.strictEqual([x, y].filter((r) => r.status === 'fulfilled').length, 1);
+    assert.strictEqual(await stockOf('race-b'), 0);
+    assert.strictEqual(await stockOf('race-a'), y.status === 'fulfilled' ? 3 : 5);
+  });
+
+  await test('forged checkout signature is refused and the order stays unpaid', async () => {
+    await addProduct('sig-1', { stock: 2 });
+    const o = await place([{ id: 'sig-1', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId);
+    await rejectsWith(orders.verifyPayment({ razorpay_order_id: o.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: 'f'.repeat(64) }), 'bad_signature');
+    await rejectsWith(orders.verifyPayment({ razorpay_order_id: o.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: '' }), 'bad_signature');
+    assert.strictEqual((await orderRow(o.orderId)).status, 'pending_payment');
+  });
+
+  await test('good signature: order is paid after Razorpay confirms; repeating changes nothing', async () => {
+    await addProduct('ok-1', { stock: 2 });
+    const o = await place([{ id: 'ok-1', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId);
+    const body = { razorpay_order_id: o.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: checkoutSig(o.razorpayOrderId, p.id) };
+    assert.deepStrictEqual(await orders.verifyPayment(body), { status: 'paid' });
+    const t1 = (await orderRow(o.orderId)).paid_at;
+    assert.deepStrictEqual(await orders.verifyPayment(body), { status: 'paid' });
+    assert.strictEqual((await orderRow(o.orderId)).paid_at.getTime(), t1.getTime());
+    assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_payments WHERE order_id = $1`, [o.orderId]))[0].n, 1);
+    assert.strictEqual(await stockOf('ok-1'), 1);
+  });
+
+  await test('wrong amount: a valid signature does not mark the order paid', async () => {
+    await addProduct('amt-1', { stock: 2 });
+    const o = await place([{ id: 'amt-1', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId, { amount: 100 });
+    await rejectsWith(orders.verifyPayment({ razorpay_order_id: o.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: checkoutSig(o.razorpayOrderId, p.id) }), 'amount_mismatch');
+    assert.strictEqual((await orderRow(o.orderId)).status, 'pending_payment');
+    const w = payEvt('payment.captured', p);
+    await orders.handleWebhook(w.raw, w.headers);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'pending_payment');
+    const wrongCur = fake.pay(o.razorpayOrderId, { currency: 'USD' });
+    const w2 = payEvt('payment.captured', wrongCur);
+    await orders.handleWebhook(w2.raw, w2.headers);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'pending_payment');
+  });
+
+  await test('authorized (not captured) payment is not paid yet', async () => {
+    await addProduct('auth-1', { stock: 2 });
+    const o = await place([{ id: 'auth-1', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId, { status: 'authorized' });
+    const r = await orders.verifyPayment({ razorpay_order_id: o.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: checkoutSig(o.razorpayOrderId, p.id) });
+    assert.strictEqual(r.status, 'processing');
+    assert.strictEqual((await orderRow(o.orderId)).status, 'pending_payment');
+  });
+
+  await test('webhook before the browser callback completes the order; the callback then agrees', async () => {
+    await addProduct('wh-1', { stock: 2 });
+    const o = await place([{ id: 'wh-1', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId);
+    const w = payEvt('payment.captured', p);
+    assert.deepStrictEqual(await orders.handleWebhook(w.raw, w.headers), { ok: true });
+    assert.strictEqual((await orderRow(o.orderId)).status, 'paid');
+    const r = await orders.verifyPayment({ razorpay_order_id: o.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: checkoutSig(o.razorpayOrderId, p.id) });
+    assert.strictEqual(r.status, 'paid');
+    assert.strictEqual(await stockOf('wh-1'), 1);
+  });
+
+  await test('repeated webhook (same event id) is ignored; out-of-order events are safe', async () => {
+    await addProduct('wh-2', { stock: 2 });
+    const o = await place([{ id: 'wh-2', qty: 1 }]);
+    const failedPay = fake.pay(o.razorpayOrderId, { status: 'failed' });
+    const goodPay = fake.pay(o.razorpayOrderId);
+    const cap = payEvt('payment.captured', goodPay);
+    await orders.handleWebhook(cap.raw, cap.headers);
+    assert.deepStrictEqual(await orders.handleWebhook(cap.raw, cap.headers), { duplicate: true });
+    // the earlier failed attempt arrives late: it must not undo the paid order
+    const late = payEvt('payment.failed', failedPay);
+    await orders.handleWebhook(late.raw, late.headers);
+    // a different event id for the already-captured payment, e.g. order.paid
+    const again = payEvt('order.paid', goodPay);
+    await orders.handleWebhook(again.raw, again.headers);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'paid');
+    const pays = await db.query(`SELECT razorpay_payment_id, status FROM medico_payments WHERE order_id = $1 ORDER BY id`, [o.orderId]);
+    assert.strictEqual(pays.find((x) => x.razorpay_payment_id === goodPay.id).status, 'captured');
+    assert.strictEqual(pays.find((x) => x.razorpay_payment_id === failedPay.id).status, 'failed');
+    assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_webhook_events WHERE id = $1`, [cap.headers['x-razorpay-event-id']]))[0].n, 1);
+  });
+
+  await test('webhook: forged signature is refused; the raw body is what is signed', async () => {
+    await addProduct('wh-3', { stock: 2 });
+    const o = await place([{ id: 'wh-3', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId);
+    const forged = payEvt('payment.captured', p, { secret: 'not-the-secret' });
+    await rejectsWith(orders.handleWebhook(forged.raw, forged.headers), 'bad_signature');
+    assert.strictEqual((await orderRow(o.orderId)).status, 'pending_payment');
+    // same bytes, different whitespace: signature over the original bytes no longer matches
+    const good = payEvt('payment.captured', p);
+    const reformatted = JSON.stringify(JSON.parse(good.raw), null, 2);
+    await rejectsWith(orders.handleWebhook(reformatted, good.headers), 'bad_signature');
+    // through the HTTP handler with a streamed body
+    const viaHttp = await http('POST', '/api/shop/webhook', good.raw, good.headers);
+    assert.strictEqual(viaHttp.status, 200);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'paid');
+    const bad = await http('POST', '/api/shop/webhook', good.raw, { ...good.headers, 'x-razorpay-signature': 'abc' });
+    assert.strictEqual(bad.status, 400);
+    const missing = await http('POST', '/api/shop/webhook', good.raw, { 'x-razorpay-event-id': 'e-missing' });
+    assert.strictEqual(missing.status, 400);
+  });
+
+  await test('webhook with no secret configured refuses everything', async () => {
+    const saved = process.env.RAZORPAY_WEBHOOK_SECRET;
+    process.env.RAZORPAY_WEBHOOK_SECRET = '';
+    try {
+      const w = webhook('payment.captured', {}, { secret: '' });
+      await rejectsWith(orders.handleWebhook(w.raw, w.headers), 'bad_signature');
+    } finally { process.env.RAZORPAY_WEBHOOK_SECRET = saved; }
+  });
+
+  // ---------- expiry ----------
+  await test('expired hold returns stock exactly once, and logs it', async () => {
+    await addProduct('exp-1', { stock: 3 });
+    const o = await place([{ id: 'exp-1', qty: 2 }]);
+    assert.strictEqual(await stockOf('exp-1'), 1);
+    await expire(o.orderId);
+    const r1 = await orders.releaseExpired();
+    assert.ok(r1.released >= 1);
+    assert.strictEqual(await stockOf('exp-1'), 3);
+    await orders.releaseExpired();
+    assert.strictEqual(await orders.releaseHold(o.orderId), false);
+    assert.strictEqual(await stockOf('exp-1'), 3);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'expired');
+    const m = await movesSum('exp-1');
+    assert.deepStrictEqual([m.s, m.n], [0, 2]);
+    await Promise.all([orders.releaseHold(o.orderId), orders.releaseHold(o.orderId)]);
+    assert.strictEqual(await stockOf('exp-1'), 3);
+  });
+
+  await test('concurrent releases of one hold restock once', async () => {
+    await addProduct('exp-2', { stock: 2 });
+    const o = await place([{ id: 'exp-2', qty: 2 }]);
+    const res = await Promise.all([orders.releaseHold(o.orderId), orders.releaseHold(o.orderId), orders.releaseHold(o.orderId)]);
+    assert.strictEqual(res.filter(Boolean).length, 1);
+    assert.strictEqual(await stockOf('exp-2'), 2);
+  });
+
+  await test('expiry sweep checks Razorpay first: captured completes the order, authorized waits, down leaves it', async () => {
+    await addProduct('exp-3', { stock: 5 });
+    const paid = await place([{ id: 'exp-3', qty: 1 }]);
+    const auth = await place([{ id: 'exp-3', qty: 1 }]);
+    const quiet = await place([{ id: 'exp-3', qty: 1 }]);
+    fake.pay(paid.razorpayOrderId); // customer paid, browser and webhook both missed
+    fake.pay(auth.razorpayOrderId, { status: 'authorized' });
+    for (const o of [paid, auth, quiet]) await expire(o.orderId);
+
+    fake.down = true;
+    await orders.releaseExpired();
+    for (const o of [paid, auth, quiet]) assert.strictEqual((await orderRow(o.orderId)).status, 'pending_payment', 'nothing released while Razorpay is unreachable');
+    fake.down = false;
+
+    await orders.releaseExpired();
+    assert.strictEqual((await orderRow(paid.orderId)).status, 'paid');
+    assert.strictEqual((await orderRow(auth.orderId)).status, 'pending_payment');
+    assert.strictEqual((await orderRow(quiet.orderId)).status, 'expired');
+    assert.strictEqual(await stockOf('exp-3'), 3); // 5 - paid - auth, quiet was returned
+  });
+
+  await test('quote and order creation release expired holds without the cron', async () => {
+    await addProduct('exp-4', { stock: 1 });
+    const o = await place([{ id: 'exp-4', qty: 1 }]);
+    assert.strictEqual(await stockOf('exp-4'), 0);
+    await expire(o.orderId);
+    const q = await orders.quote({ items: [{ id: 'exp-4', qty: 1 }] });
+    assert.strictEqual(q.items[0].ok, true);
+    assert.strictEqual(await stockOf('exp-4'), 1);
+  });
+
+  await test('payment after expiry: stock taken again if available', async () => {
+    await addProduct('late-1', { stock: 2 });
+    const o = await place([{ id: 'late-1', qty: 1 }]);
+    await expire(o.orderId);
+    await orders.releaseExpired();
+    assert.strictEqual((await orderRow(o.orderId)).status, 'expired');
+    assert.strictEqual(await stockOf('late-1'), 2);
+    const p = fake.pay(o.razorpayOrderId);
+    const w = payEvt('payment.captured', p);
+    await orders.handleWebhook(w.raw, w.headers);
+    const row = await orderRow(o.orderId);
+    assert.strictEqual(row.status, 'paid');
+    assert.strictEqual(row.stock_released_at, null);
+    assert.strictEqual(await stockOf('late-1'), 1);
+    // run it again: no second decrement
+    const again = payEvt('order.paid', p);
+    await orders.handleWebhook(again.raw, again.headers);
+    assert.strictEqual(await stockOf('late-1'), 1);
+  });
+
+  await test('payment after expiry with no stock left: order becomes refund_due', async () => {
+    await addProduct('late-2', { stock: 1 });
+    const o = await place([{ id: 'late-2', qty: 1 }]);
+    await expire(o.orderId);
+    await orders.releaseExpired();
+    const taker = await place([{ id: 'late-2', qty: 1 }]); // another buyer takes the unit
+    const p = fake.pay(o.razorpayOrderId);
+    const w = payEvt('payment.captured', p);
+    await orders.handleWebhook(w.raw, w.headers);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'refund_due');
+    assert.strictEqual(await stockOf('late-2'), 0);
+    assert.strictEqual((await orderRow(taker.orderId)).status, 'pending_payment');
+  });
+
+  await test('late payment on a multi-item order is all-or-nothing', async () => {
+    await addProduct('late-3a', { stock: 3 });
+    await addProduct('late-3b', { stock: 1 });
+    const o = await place([{ id: 'late-3a', qty: 1 }, { id: 'late-3b', qty: 1 }]);
+    await expire(o.orderId);
+    await orders.releaseExpired();
+    await place([{ id: 'late-3b', qty: 1 }]);
+    const w = payEvt('payment.captured', fake.pay(o.razorpayOrderId));
+    await orders.handleWebhook(w.raw, w.headers);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'refund_due');
+    assert.strictEqual(await stockOf('late-3a'), 3, 'the available item is not taken when the order cannot be filled');
+  });
+
+  await test('a Razorpay failure at order time gives the stock back', async () => {
+    await addProduct('rzfail-1', { stock: 2 });
+    fake.down = true;
+    try { await rejectsWith(place([{ id: 'rzfail-1', qty: 1 }]), 'payments_unavailable'); } finally { fake.down = false; }
+    assert.strictEqual(await stockOf('rzfail-1'), 2);
+    const m = await movesSum('rzfail-1');
+    assert.strictEqual(m.s, 0);
+  });
+
+  // ---------- refunds, disputes, duplicates ----------
+  await test('partial then full refund; repeated refund events do not double count', async () => {
+    await addProduct('ref-1', { stock: 2, price: 1000 });
+    const o = await place([{ id: 'ref-1', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId);
+    const cap = payEvt('payment.captured', p);
+    await orders.handleWebhook(cap.raw, cap.headers);
+    const refundEvt = (id) => webhook('refund.processed', { refund: { entity: { id: 'rfnd_1', payment_id: p.id, amount: 0 } } }, { id });
+    fake.payments.get(p.id).amount_refunded = 40000;
+    for (const id of ['re-1', 're-1', 're-2']) { const w = refundEvt(id); await orders.handleWebhook(w.raw, w.headers); }
+    let [pay] = await db.query(`SELECT refunded_paise, status FROM medico_payments WHERE razorpay_payment_id = $1`, [p.id]);
+    assert.strictEqual(pay.refunded_paise, 40000);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'paid');
+    fake.payments.get(p.id).amount_refunded = 100000;
+    const w = refundEvt('re-3'); await orders.handleWebhook(w.raw, w.headers);
+    [pay] = await db.query(`SELECT refunded_paise, status FROM medico_payments WHERE razorpay_payment_id = $1`, [p.id]);
+    assert.deepStrictEqual([pay.refunded_paise, pay.status], [100000, 'refunded']);
+    assert.strictEqual((await orderRow(o.orderId)).status, 'refunded');
+  });
+
+  await test('dispute is recorded once on the order', async () => {
+    await addProduct('disp-1', { stock: 2 });
+    const o = await place([{ id: 'disp-1', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId);
+    const cap = payEvt('payment.captured', p);
+    await orders.handleWebhook(cap.raw, cap.headers);
+    for (const id of ['d-1', 'd-2']) {
+      const w = webhook('payment.dispute.created', { dispute: { entity: { id: 'disp_1', payment_id: p.id } } }, { id });
+      await orders.handleWebhook(w.raw, w.headers);
+    }
+    const notes = (await orderRow(o.orderId)).notes;
+    assert.strictEqual(notes.split('payment.dispute.created').length - 1, 1);
+  });
+
+  await test('a second captured payment on a paid order is flagged for refund, once', async () => {
+    await addProduct('dup-1', { stock: 3 });
+    const o = await place([{ id: 'dup-1', qty: 1 }]);
+    const first = fake.pay(o.razorpayOrderId);
+    const second = fake.pay(o.razorpayOrderId);
+    for (const p of [first, second, second]) { const w = payEvt('payment.captured', p); await orders.handleWebhook(w.raw, w.headers); }
+    const row = await orderRow(o.orderId);
+    assert.strictEqual(row.status, 'paid');
+    assert.strictEqual(row.notes.split(second.id).length - 1, 1);
+    assert.strictEqual(await stockOf('dup-1'), 2);
+  });
+
+  // ---------- guest order page, limits, privacy ----------
+  await test('order page needs the right token; response carries no phone or email', async () => {
+    await addProduct('page-1', { stock: 2 });
+    const o = await place([{ id: 'page-1', qty: 1 }]);
+    const ok = await http('GET', `/api/shop/order?id=${o.orderId}&t=${encodeURIComponent(o.token)}`);
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual(ok.json.order.items[0].productId, 'page-1');
+    assert.ok(!/phone|email|gstin/i.test(JSON.stringify(ok.json)));
+    assert.strictEqual(ok.headers['cache-control'], 'no-store');
+    for (const t of ['wrong', '', o.token.slice(0, -1) + (o.token.endsWith('A') ? 'B' : 'A')]) {
+      assert.strictEqual((await http('GET', `/api/shop/order?id=${o.orderId}&t=${encodeURIComponent(t)}`)).status, 404);
+    }
+    assert.strictEqual((await http('GET', `/api/shop/order?id=${o.orderId}`)).status, 404);
+    const stored = await orderRow(o.orderId);
+    assert.notStrictEqual(stored.token_hash, o.token);
+    assert.ok(!JSON.stringify(stored).includes(o.token));
+  });
+
+  await test('order spam: unpaid holds per phone and per IP are capped', async () => {
+    await addProduct('spam-1', { stock: 50 });
+    const phone = nextPhone();
+    await place([{ id: 'spam-1', qty: 1 }], { phone });
+    await place([{ id: 'spam-1', qty: 1 }], { phone });
+    await rejectsWith(place([{ id: 'spam-1', qty: 1 }], { phone }), 'too_many_orders');
+    const ip = nextIp();
+    for (let i = 0; i < 4; i += 1) await place([{ id: 'spam-1', qty: 1 }], { ip });
+    await rejectsWith(place([{ id: 'spam-1', qty: 1 }], { ip }), 'too_many_orders');
+    assert.strictEqual(await stockOf('spam-1'), 50 - 2 - 4);
+  });
+
+  await test('personal data is not written to the log by the API handler', async () => {
+    await addProduct('log-1', { stock: 2 });
+    const lines = [];
+    const orig = console.error; console.error = (...a) => lines.push(a.join(' '));
+    try {
+      const body = JSON.stringify({ items: [{ id: 'log-1', qty: 1 }], buyer: { name: 'Secret Name', phone: '9419008453' }, address: addr, expectedTotalPaise: 1, idempotencyKey: 'log-key-12345', consent: true });
+      fake.down = true;
+      await http('POST', '/api/shop/order', body);
+    } finally { console.error = orig; fake.down = false; }
+    assert.ok(!lines.join('\n').includes('Secret Name') && !lines.join('\n').includes('9419008453'));
+  });
+
+  // ---------- rentals ----------
+  await addProduct('rent-1', { sale: false, stock: null, rent: { perDay: 500, deposit: 5000, units: 2 } });
+  const tomorrow = (n) => new Date(Date.now() + (5.5 * 3600 + n * 86400) * 1000).toISOString().slice(0, 10);
+  const rentBody = (from, to, qty = 1, over = {}) => ({ productId: 'rent-1', from: tomorrow(from), to: tomorrow(to), qty, buyer: { name: 'Rent Buyer', phone: nextPhone() }, consent: true, ...over });
+
+  await test('rental: price is rent x days x qty plus deposit, from the database', async () => {
+    const r = await rental.createRental(rentBody(1, 3, 2), nextIp());
+    assert.strictEqual(r.days, 3);
+    assert.strictEqual(r.rentPaise, 50000 * 3 * 2);
+    assert.strictEqual(r.depositPaise, 500000 * 2);
+    const [row] = await db.query(`SELECT status FROM medico_rental_requests WHERE id = $1`, [r.requestId]);
+    assert.strictEqual(row.status, 'requested');
+  });
+
+  await test('rental: overlapping dates are checked day by day against confirmed and out bookings', async () => {
+    await addProduct('rent-2', { sale: false, stock: null, rent: { perDay: 300, deposit: 1000, units: 1 } });
+    const body = (from, to, o = {}) => rentBody(from, to, 1, { productId: 'rent-2', ...o });
+    const a = await rental.createRental(body(10, 14), nextIp());
+    // a plain request holds nothing, so the same days can still be asked for
+    await rental.createRental(body(10, 14), nextIp());
+    assert.strictEqual(await rental.confirmRental(a.requestId), true);
+    await rejectsWith(rental.createRental(body(12, 16), nextIp()), 'no_availability');    // overlaps the end
+    await rejectsWith(rental.createRental(body(8, 10), nextIp()), 'no_availability');     // overlaps one day at the start
+    await rejectsWith(rental.createRental(body(11, 12), nextIp()), 'no_availability');    // inside
+    await rejectsWith(rental.createRental(body(9, 20), nextIp()), 'no_availability');     // around
+    const before = await rental.createRental(body(8, 9), nextIp());                        // touching but free
+    const after = await rental.createRental(body(15, 16), nextIp());
+    assert.ok(before.requestId && after.requestId);
+    // staff cannot confirm an overlapping request either (guard re-checks at confirm time)
+    const [overlapping] = await db.query(`SELECT id FROM medico_rental_requests WHERE product_id = 'rent-2' AND status = 'requested' AND from_date = $1::date AND to_date = $2::date`, [tomorrow(10), tomorrow(14)]);
+    assert.strictEqual(await rental.confirmRental(overlapping.id), false);
+    // out bookings count too
+    await db.query(`UPDATE medico_rental_requests SET status = 'out' WHERE id = $1`, [a.requestId]);
+    await rejectsWith(rental.createRental(body(12, 13), nextIp()), 'no_availability');
+    // returned or cancelled bookings free the days
+    await db.query(`UPDATE medico_rental_requests SET status = 'returned' WHERE id = $1`, [a.requestId]);
+    assert.ok((await rental.createRental(body(12, 13), nextIp())).requestId);
+  });
+
+  await test('rental: two confirms racing for the last unit, one wins', async () => {
+    await addProduct('rent-3', { sale: false, stock: null, rent: { perDay: 300, deposit: 1000, units: 1 } });
+    const mk = () => rental.createRental(rentBody(30, 33, 1, { productId: 'rent-3' }), nextIp());
+    const [a, b] = [await mk(), await mk()];
+    const res = await Promise.all([rental.confirmRental(a.requestId), rental.confirmRental(b.requestId)]);
+    assert.strictEqual(res.filter(Boolean).length, 1);
+  });
+
+  await test('rental: bad dates, past dates, too many units, not rentable, consent', async () => {
+    await rejectsWith(rental.createRental(rentBody(3, 1), nextIp()), 'bad_dates');
+    await rejectsWith(rental.createRental(rentBody(-3, 1), nextIp()), 'bad_dates');
+    await rejectsWith(rental.createRental(rentBody(1, 200), nextIp()), 'bad_dates');
+    await rejectsWith(rental.createRental(rentBody(1, 2, 3), nextIp()), 'no_availability');
+    await rejectsWith(rental.createRental(rentBody(1, 2, 1, { productId: 'q-ok' }), nextIp()), 'not_rentable');
+    await rejectsWith(rental.createRental(rentBody(1, 2, 1, { consent: false }), nextIp()), 'consent_required');
+    await rejectsWith(rental.createRental({ ...rentBody(1, 2), from: '2026-02-30' }, nextIp()), 'bad_dates');
+  });
+
+  await test('rental: via the HTTP handler returns { success, requestId, rentPaise, depositPaise }', async () => {
+    const r = await http('POST', '/api/shop/rental', JSON.stringify(rentBody(40, 41)), {});
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.json.success, true);
+    assert.ok(r.json.requestId && r.json.rentPaise === 100000 && r.json.depositPaise === 500000);
+  });
+
+  await test('the full flow over HTTP: quote, order, verify', async () => {
+    await addProduct('flow-1', { stock: 2 });
+    const items = [{ id: 'flow-1', qty: 1 }];
+    const q = await http('POST', '/api/shop/quote', JSON.stringify({ items }));
+    assert.strictEqual(q.json.success, true);
+    const o = await http('POST', '/api/shop/order', JSON.stringify({
+      items, buyer: { name: 'Flow Buyer', phone: '+91 94190 08453' }, address: addr, expectedTotalPaise: q.json.totalPaise, idempotencyKey: 'flow-key-12345', consent: { data: true, marketing: false },
+    }));
+    assert.strictEqual(o.status, 200, JSON.stringify(o.json));
+    assert.deepStrictEqual(Object.keys(o.json).sort(), ['amountPaise', 'keyId', 'orderId', 'razorpayOrderId', 'success', 'token']);
+    assert.strictEqual(o.json.keyId, process.env.RAZORPAY_KEY_ID);
+    const p = fake.pay(o.json.razorpayOrderId);
+    const v = await http('POST', '/api/shop/verify', JSON.stringify({ razorpay_order_id: o.json.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: checkoutSig(o.json.razorpayOrderId, p.id) }));
+    assert.deepStrictEqual([v.status, v.json.status], [200, 'paid']);
+    const bad = await http('POST', '/api/shop/verify', JSON.stringify({ razorpay_order_id: o.json.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: 'x' }));
+    assert.deepStrictEqual([bad.status, bad.json.success, bad.json.code], [400, false, 'bad_signature']);
+  });
+
+  await test('invariants: stock is never negative and every change has a stock move', async () => {
+    const neg = await db.query(`SELECT id FROM medico_products WHERE stock_qty < 0`);
+    assert.strictEqual(neg.length, 0);
+    const rows = await db.query(`SELECT DISTINCT product_id FROM medico_stock_moves`);
+    assert.ok(rows.length > 10, 'stock moves were logged');
+  });
+
+  await test('no network calls were made', async () => { assert.strictEqual(networkCalls, 0); });
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  await db.close();
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

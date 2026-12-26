@@ -7,6 +7,7 @@ const express = require('express');
 const publicApi = require('./api/public');
 const adminApi = require('./api/admin');
 const render = require('./api/render');
+const shopApi = require('./api/shop');
 const cron = require('./api/cron');
 const { SECURITY_HEADERS } = require('./api/_lib/headers');
 
@@ -47,6 +48,7 @@ app.get('/og/:kind/:id.jpg', (req, res) => via(publicApi, { r: 'og', kind: req.p
 // APIs
 for (const r of ['posts', 'products', 'inquiry', 'google-reviews']) app.all(`/api/${r}`, via(publicApi, { r }));
 app.all('/api/admin/:route', (req, res) => via(adminApi, { r: req.params.route })(req, res));
+app.all('/api/shop/:route', (req, res) => via(shopApi, { r: req.params.route })(req, res));
 app.all('/api/cron', via(cron));
 
 // Admin shell

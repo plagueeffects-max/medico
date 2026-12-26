@@ -32,6 +32,14 @@ const SETTINGS_DEFAULTS = {
   brands: 'Philips (respiratory and sleep therapy), Schiller (diagnostics), Shalya (surgical equipment)',
   services: 'Equipment supply and installation; staff training and clinical orientation; preventive maintenance and AMC; repair and calibration; 7-days-a-week technical support',
   same_as: [],
+
+  // Shop (docs/shop-spec.md). The shop stays closed until the owner opens it.
+  shop_open: false,
+  shop_delivery_charge: 0, // rupees; 0 = free delivery
+  shop_free_delivery_above: 0, // rupees; 0 = no threshold
+  shop_pincodes: [], // serviceable PIN codes; empty = no PIN restriction
+  shop_grievance_officer: '',
+  shop_device_reg_no: '',
 };
 
 async function getSettings() {
