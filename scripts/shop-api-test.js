@@ -829,7 +829,7 @@ async function http(method, url, raw, headers = {}) {
       assert.ok(!('razorpayOrderId' in o));
       const row = await orderRow(o.orderId);
       assert.deepStrictEqual([row.status, row.to_confirm, row.total_paise, row.hold_expires_at, row.razorpay_order_id], ['placed', true, 200000, null, null]);
-      assert.strictEqual(await stockOf('c-price'), 4, 'no stock is taken before staff confirm');
+      assert.strictEqual(await stockOf('c-price'), 2, 'the units are held from the moment the order is placed');
       const seen = (await orders.getOrder(o.orderId, o.token)).order;
       assert.deepStrictEqual([seen.totalPaise, seen.items.length, seen.rentals.length, seen.open.price, seen.open.deposit], [250000, 2, 1, true, true]);
       assert.strictEqual(seen.rentals[0].depositPaise, null);
@@ -838,6 +838,13 @@ async function http(method, url, raw, headers = {}) {
       await orders.releaseExpired({ limit: 50 });
       assert.strictEqual((await orderRow(o.orderId)).status, 'placed', 'the expiry sweep leaves it alone');
     } finally { await saveSettings({ shop_delivery_charge: 0 }); }
+  });
+
+  await test('order to confirm: the last unit goes to one buyer only', async () => {
+    await addProduct('c-last', { price: 900, stock: 1, sale: false });
+    const rs = await Promise.allSettled([1, 2, 3].map(() => confirmOrder({ items: [{ id: 'c-last', qty: 1 }] })));
+    assert.strictEqual(rs.filter((r) => r.status === 'fulfilled').length, 1);
+    assert.strictEqual(await stockOf('c-last'), 0);
   });
 
   await test('order to confirm: same key gives the same order, a wrong mode or total is refused, and it can never be paid online', async () => {

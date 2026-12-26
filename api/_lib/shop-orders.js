@@ -261,6 +261,20 @@ function reserveStatement(productId, qty, price, orderId) {
 }
 
 /** For an order to confirm: the product is still offered at the price the buyer saw (or still has none), and not sold out. */
+/** Lock the row, so two buyers of the last unit take turns. */
+const lockProduct = (id) => [`SELECT id FROM medico_products WHERE id = $1 FOR UPDATE`, [id]];
+/**
+ * Take counted stock for an order that staff approve. A product that is not counted is left alone, and an order that
+ * already holds its units takes no more. Too little stock stops the whole transaction. Run lockProduct first.
+ */
+const takeStock = (productId, qty, orderId) => [
+  `WITH held AS (SELECT COALESCE(sum(change), 0) AS n FROM medico_stock_moves WHERE order_id = $3 AND product_id = $1),
+        u AS (UPDATE medico_products SET stock_qty = stock_qty - $2::int, updated_at = now() WHERE id = $1 AND stock_qty >= $2::int AND (SELECT n FROM held) = 0 RETURNING id),
+        m AS (INSERT INTO medico_stock_moves (product_id, change, reason, order_id) SELECT id, -$2::int, 'order_hold', $3 FROM u)
+   SELECT 1 / (CASE WHEN EXISTS (SELECT 1 FROM u) OR (SELECT n FROM held) < 0 OR NOT EXISTS (SELECT 1 FROM medico_products WHERE id = $1 AND stock_qty IS NOT NULL) THEN 1 ELSE 0 END) AS ok`,
+  [productId, qty, orderId],
+];
+
 const stillThere = (l) => [
   `SELECT (1 / count(*))::int AS ok FROM medico_products
     WHERE id = $1 AND is_visible AND price IS NOT DISTINCT FROM $2::numeric AND (stock_qty IS NULL OR stock_qty >= $3)`,
@@ -318,10 +332,11 @@ async function createOrder(body, ipHash) {
       buyer.gstin, q.subtotalPaise, q.deliveryPaise, goodsTotal, key, String(HOLD_MINUTES), consent.marketing, `ip=${ipHash}`,
       goodsDiscount, q.offer ? q.offer.id : null, label, mode === 'confirm'],
   ]];
-  // One guarded reservation per line; a miss rolls the whole transaction back.
-  // An order to confirm takes no stock yet: only a confirmed one does.
-  for (const l of q.lines) {
-    stmts.push(mode === 'online' ? reserveStatement(l.id, l.qty, String(l.row.price), id) : stillThere(l));
+  // Every order takes its units at once, so the last one cannot be sold twice. Declining or cancelling puts them back.
+  // Always in the same product order, so two carts can never wait for each other. A miss rolls everything back.
+  for (const l of [...q.lines].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    if (mode === 'online') stmts.push(reserveStatement(l.id, l.qty, String(l.row.price), id));
+    else stmts.push(lockProduct(l.id), stillThere(l), takeStock(l.id, l.qty, id));
     stmts.push([
       `INSERT INTO medico_order_items (order_id, product_id, title, sku, hsn, gst_rate, unit_price_paise, qty, discount_paise)
        SELECT $1, id, title, sku, hsn, gst_rate, $3, $4, $5 FROM medico_products WHERE id = $2`,
@@ -594,7 +609,7 @@ async function getOrder(id, token) {
   return {
     order: {
       id: o.id, status: o.status, createdAt: o.created_at, paidAt: o.paid_at, holdExpiresAt: o.status === 'pending_payment' ? o.hold_expires_at : null,
-      toConfirm: o.to_confirm, paidVia: o.paid_via,
+      toConfirm: o.to_confirm, paidVia: o.paid_via, approved: Boolean(o.approved_at), declineReason: o.decline_reason,
       subtotalPaise: o.subtotal_paise, rentPaise: sum('rent_paise'), depositPaise: sum('deposit_paise'), discountPaise: o.discount_paise + sum('discount_paise'), offerLabel: o.offer_label,
       deliveryPaise: o.delivery_paise, totalPaise: o.total_paise + sum('rent_paise') + sum('deposit_paise') - sum('discount_paise'),
       open: { price: items.some((i) => i.unit_price_paise === null), deposit: rentals.some((r) => r.deposit_paise === null), delivery: o.status === 'placed' && charge === null },
@@ -608,5 +623,5 @@ async function getOrder(id, token) {
 
 module.exports = {
   quote, createOrder, verifyPayment, handleWebhook, getOrder, applyPayment, releaseHold, releaseExpired,
-  fail, reserveStatement, HOLD_MINUTES, MAX_ORDER_PAISE,
+  fail, reserveStatement, lockProduct, takeStock, HOLD_MINUTES, MAX_ORDER_PAISE,
 };

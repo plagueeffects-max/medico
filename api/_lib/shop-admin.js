@@ -7,6 +7,7 @@ const { isBuyable, isRentable, rupeesToPaise } = require('./shop');
 const { getSettings, saveSettings } = require('./settings');
 const razorpay = require('./shop-razorpay');
 const shopOrders = require('./shop-orders');
+const mail = require('./shop-mail');
 const shopRental = require('./shop-rental');
 const { inJammuKashmir } = require('./jk-pincodes');
 const { str } = require('./text');
@@ -18,7 +19,10 @@ const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && new Date(`$
 const noControl = (s) => String(s || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 const likeEscape = (s) => s.replace(/[\\%_]/g, '\\$&');
 
-const LOW_STOCK = 3;
+const LOW_STOCK = 3; // alert level for a product that has none of its own
+const LOW_AT = `COALESCE(low_stock_at, ${LOW_STOCK})`;
+/** A person must approve every order before it is packed: placed ones, and ones already paid online. */
+const IN_REVIEW = `(o.status = 'placed' OR (o.status = 'paid' AND NOT o.to_confirm AND o.approved_at IS NULL))`;
 const PAGE_SIZE = 25;
 const ORDER_STATUSES = ['placed', 'confirmed', 'pending_payment', 'paid', 'packed', 'shipped', 'delivered', 'cancelled', 'expired', 'refund_due', 'refunded'];
 const RENTAL_STATUSES = ['requested', 'confirmed', 'out', 'returned', 'cancelled'];
@@ -204,9 +208,19 @@ const reasonOf = (v) => {
 async function changeStock(body, actor) {
   const id = str(body.productId, 100);
   const mode = body.mode;
-  const reason = reasonOf(body.reason);
   const who = str(actor, 200) || 'unknown';
   if (!id) throw fail(400, 'bad_product', 'Choose a product.');
+  if (mode === 'level') {
+    // When to warn. Empty goes back to the usual level.
+    const level = numberField(body.level, 'The alert level', { int: true, max: 100000 });
+    const rows = await query(
+      `WITH u AS (UPDATE medico_products SET low_stock_at = $2::int, updated_at = now() WHERE id = $1 RETURNING id),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $3, 'stock_level', 'product', id, jsonb_build_object('low_at', $2::int) FROM u)
+       SELECT id FROM u`, [id, level, who]);
+    if (!rows.length) throw fail(404, 'not_found', 'Product not found.');
+    return { low_stock_at: level };
+  }
+  const reason = reasonOf(body.reason);
   const wholeNumber = (v, label, min) => {
     const n = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v;
     if (!Number.isInteger(n) || n < min || n > 1000000) throw fail(400, 'bad_qty', `${label} must be a whole number${min ? ' of at least 1' : ''}.`);
@@ -251,18 +265,14 @@ async function changeStock(body, actor) {
   throw fail(409, 'stock_changed', `Stock changed while you were counting (it is now ${now.stock_qty === null ? 'not tracked' : now.stock_qty}). Please count again.`, { stock_qty: now.stock_qty });
 }
 
-async function stockOverview({ q } = {}) {
-  const base = `SELECT id, title, sku, stock_qty, sale_enabled, is_visible FROM medico_products`;
-  const [low, zero, untracked] = await Promise.all([
-    query(`${base} WHERE stock_qty > 0 AND stock_qty <= $1 ORDER BY stock_qty, title`, [LOW_STOCK]),
-    query(`${base} WHERE stock_qty = 0 ORDER BY title`),
-    query(`${base} WHERE stock_qty IS NULL AND sale_enabled ORDER BY title`),
-  ]);
-  const words = str(q, 100).toLowerCase().split(/\s+/).filter(Boolean);
-  const found = words.length
-    ? (await query(`${base} ORDER BY title`)).filter((r) => words.every((w) => `${r.title} ${r.sku || ''}`.toLowerCase().includes(w))).slice(0, 30)
-    : [];
-  return { low, zero, untracked, found, lowAt: LOW_STOCK };
+/** Every product with its count, emptiest first. `state`: out, low, ok or uncounted. */
+async function stockOverview() {
+  const products = await query(
+    `SELECT p.id, p.title, p.sku, p.category, p.stock_qty, p.low_stock_at, ${LOW_AT} AS low_at, p.is_visible,
+            CASE WHEN stock_qty IS NULL THEN 'uncounted' WHEN stock_qty = 0 THEN 'out' WHEN stock_qty <= ${LOW_AT} THEN 'low' ELSE 'ok' END AS state,
+            COALESCE((SELECT sum(i.qty)::int FROM medico_order_items i JOIN medico_orders o ON o.id = i.order_id WHERE i.product_id = p.id AND ${IN_REVIEW}), 0) AS waiting
+       FROM medico_products p ORDER BY stock_qty NULLS LAST, title`);
+  return { products, lowAt: LOW_STOCK };
 }
 
 async function stockMoves({ product, limit = 100 } = {}) {
@@ -287,13 +297,14 @@ function parseNotes(notes) {
 }
 
 const nextStatus = (s) => ({ paid: 'packed', confirmed: 'packed', packed: 'shipped', shipped: 'delivered' }[s] || null);
+const inReview = (o) => o.status === 'placed' || (o.status === 'paid' && !o.to_confirm && !o.approved_at);
 const payLink = (id) => (/^pay_[A-Za-z0-9]+$/.test(id) ? `https://dashboard.razorpay.com/app/payments/${id}` : null);
 
 async function listOrders({ status, q, page } = {}) {
-  // An order of rentals only is worked from the Rentals screen
-  const where = ['EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)'];
+  const where = ['TRUE'];
   const params = [];
-  if (ORDER_STATUSES.includes(status)) { params.push(status); where.push(`o.status = $${params.length}`); }
+  if (status === 'review') where.push(IN_REVIEW);
+  else if (ORDER_STATUSES.includes(status)) { params.push(status); where.push(`o.status = $${params.length}`); }
   const term = str(q, 80);
   if (term) {
     const like = `%${likeEscape(term)}%`;
@@ -310,9 +321,10 @@ async function listOrders({ status, q, page } = {}) {
             (SELECT COALESCE(sum(qty), 0)::int FROM medico_order_items i WHERE i.order_id = o.id) AS item_count,
             o.to_confirm, (SELECT count(*)::int FROM medico_rental_requests r WHERE r.order_id = o.id) AS rental_count,
             EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id AND i.unit_price_paise IS NULL) AS price_open,
-            count(*) OVER ()::int AS total
+            ${IN_REVIEW} AS review, count(*) OVER ()::int AS total,
+            (SELECT COALESCE(sum(r.rent_paise - r.discount_paise + COALESCE(r.deposit_paise, 0)), 0)::bigint FROM medico_rental_requests r WHERE r.order_id = o.id AND r.status <> 'cancelled') AS rental_paise
        FROM medico_orders o WHERE ${where.join(' AND ')}
-      ORDER BY (o.status = 'placed') DESC, o.created_at DESC, o.id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+      ORDER BY ${IN_REVIEW} DESC, o.created_at DESC, o.id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
   return { orders: rows.map(({ total, ...r }) => r), total: rows[0] ? rows[0].total : 0, page: p, pageSize: PAGE_SIZE };
 }
 
@@ -333,20 +345,21 @@ async function ordersNeedingAction() {
 async function getOrder(id) {
   const [o] = await query(
     `SELECT id, status, created_at, paid_at, buyer_name, buyer_phone, buyer_email, address_line1, address_line2, city, state, pincode, buyer_gstin,
-            subtotal_paise, discount_paise, offer_label, delivery_paise, total_paise, razorpay_order_id, invoice_number, courier, tracking_number, hold_expires_at, notes, to_confirm, paid_via
+            subtotal_paise, discount_paise, offer_label, delivery_paise, total_paise, razorpay_order_id, invoice_number, courier, tracking_number, hold_expires_at, notes, to_confirm, paid_via, approved_at, decline_reason
        FROM medico_orders WHERE id = $1`, [str(id, 20)]);
   if (!o) throw fail(404, 'not_found', 'Order not found.');
   const [items, payments, moves, rentals, settings] = await Promise.all([
     query(`SELECT id, product_id, title, sku, hsn, gst_rate, unit_price_paise, qty FROM medico_order_items WHERE order_id = $1 ORDER BY id`, [o.id]),
     query(`SELECT razorpay_payment_id, amount_paise, status, method, refunded_paise, created_at FROM medico_payments WHERE order_id = $1 ORDER BY id`, [o.id]),
     query(`SELECT m.id, m.product_id, p.title, m.change, m.reason, m.created_at FROM medico_stock_moves m LEFT JOIN medico_products p ON p.id = m.product_id WHERE m.order_id = $1 ORDER BY m.id`, [o.id]),
-    query(`SELECT r.id, r.status, p.title, r.qty, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id WHERE r.order_id = $1 ORDER BY r.from_date, r.id`, [o.id]),
+    query(`SELECT r.id, r.status, p.title, r.qty, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date, r.rent_paise, r.discount_paise, r.deposit_paise FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id WHERE r.order_id = $1 ORDER BY r.from_date, r.id`, [o.id]),
     getSettings(),
   ]);
   const { notes, ...order } = o; // notes holds the internal ip= line: never leaves the server
   const n = parseNotes(notes);
   return {
-    order: { ...order, nextStatus: nextStatus(o.status) },
+    // A rental is handed over from the Rentals screen, so an order with nothing to pack has no next step
+    order: { ...order, review: inReview(o), nextStatus: inReview(o) || !items.length ? null : nextStatus(o.status) },
     items, rentals, deliveryOpen: o.status === 'placed' && settings.shop_delivery_charge === null,
     payments: payments.map((p) => ({ ...p, dashboardUrl: payLink(p.razorpay_payment_id) })),
     stockMoves: moves,
@@ -377,13 +390,17 @@ async function changeOrder(body, actor) {
     const rows = await query(
       `WITH was AS (SELECT status FROM medico_orders WHERE id = $1),
             u AS (UPDATE medico_orders SET status = $2::varchar, courier = COALESCE($4::varchar, courier), tracking_number = COALESCE($5::varchar, tracking_number), updated_at = now()
-                   WHERE id = $1 AND status = ANY($3) RETURNING id),
+                   WHERE id = $1 AND status = ANY($3) AND ($2::text <> 'packed' OR to_confirm OR approved_at IS NOT NULL) RETURNING id),
             a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
                   SELECT $6, 'order_status', 'order', id, jsonb_build_object('from', (SELECT status FROM was), 'to', $2::text) FROM u)
        SELECT id FROM u`, [id, to, from, courier, tracking, who]);
-    if (rows.length) return { status: to };
-    const [cur] = await query(`SELECT status FROM medico_orders WHERE id = $1`, [id]);
+    if (rows.length) {
+      if (to === 'shipped') await mail.orderUpdate(id, 'shipped');
+      return { status: to };
+    }
+    const [cur] = await query(`SELECT status, to_confirm, approved_at FROM medico_orders WHERE id = $1`, [id]);
     if (!cur) throw fail(404, 'not_found', 'Order not found.');
+    if (to === 'packed' && inReview(cur)) throw fail(409, 'not_approved', 'Approve this order first.');
     throw fail(409, 'status_changed', `This order is now "${cur.status}", so it cannot move to "${to}". Reload and check.`, { status: cur.status });
   }
 
@@ -425,7 +442,7 @@ async function changeOrder(body, actor) {
     return { ok: true };
   }
 
-  if (action === 'confirm') return confirmOrder(id, body, who);
+  if (action === 'approve') return approveOrder(id, body, who);
 
   if (action === 'pay') {
     if (!PAID_VIA.includes(body.via)) throw fail(400, 'bad_payment', 'Choose how the customer paid.');
@@ -439,9 +456,15 @@ async function changeOrder(body, actor) {
   }
 
   if (action === 'cancel') {
-    const [o] = await query(`SELECT id, status, razorpay_order_id, to_confirm FROM medico_orders WHERE id = $1`, [id]);
+    const [o] = await query(`SELECT id, status, razorpay_order_id, to_confirm, approved_at FROM medico_orders WHERE id = $1`, [id]);
     if (!o) throw fail(404, 'not_found', 'Order not found.');
-    if (o.to_confirm) return cancelConfirmed(id, who);
+    const reason = text(body.reason, 200);
+    if (inReview(o) && reason.length < 3) throw fail(400, 'reason_required', 'Say why the order is declined. The customer sees this.');
+    if (o.to_confirm || ['paid', 'packed'].includes(o.status)) {
+      const out = await cancelOrder(id, who, reason);
+      await mail.orderUpdate(id, 'declined');
+      return out;
+    }
     if (o.status !== 'pending_payment') throw fail(409, 'status_changed', `Only an unpaid order can be cancelled. This one is "${o.status}".`, { status: o.status });
     if (o.razorpay_order_id) {
       // Never give the stock back until Razorpay confirms there is no money on this order.
@@ -465,11 +488,23 @@ async function changeOrder(body, actor) {
   throw fail(400, 'bad_action', 'Unknown order action.');
 }
 
-/** The customer agreed on the phone: fill in the prices that were open, set the delivery charge and take the stock, all or nothing. */
-async function confirmOrder(id, body, who) {
-  const [o] = await query(`SELECT status, discount_paise FROM medico_orders WHERE id = $1`, [id]);
+/**
+ * Approve an order, which lets it into the pipeline. Paid online: only the approval is recorded. Placed: also fills in the
+ * prices that were open, sets the delivery charge, and books its rentals.
+ */
+async function approveOrder(id, body, who) {
+  const [o] = await query(`SELECT status, discount_paise, to_confirm, approved_at FROM medico_orders WHERE id = $1`, [id]);
   if (!o) throw fail(404, 'not_found', 'Order not found.');
-  if (o.status !== 'placed') throw fail(409, 'status_changed', `This order is now "${o.status}", so it cannot be confirmed. Reload and check.`, { status: o.status });
+  if (o.status === 'paid' && inReview(o)) {
+    const rows = await query(
+      `WITH u AS (UPDATE medico_orders SET approved_at = now(), updated_at = now() WHERE id = $1 AND status = 'paid' AND approved_at IS NULL RETURNING id),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $2, 'order_approve', 'order', id, '{}'::jsonb FROM u)
+       SELECT id FROM u`, [id, who]);
+    if (!rows.length) throw fail(409, 'status_changed', 'Someone else just changed this order. Reload and check.');
+    await mail.orderUpdate(id, 'approved');
+    return { status: 'paid' };
+  }
+  if (o.status !== 'placed') throw fail(409, 'status_changed', `This order is now "${o.status}", so it cannot be approved. Reload and check.`, { status: o.status });
   const items = await query(`SELECT id, product_id, title, qty, unit_price_paise FROM medico_order_items WHERE order_id = $1 ORDER BY id`, [id]);
   const prices = body.prices && typeof body.prices === 'object' ? body.prices : {};
   const fill = [];
@@ -485,40 +520,49 @@ async function confirmOrder(id, body, who) {
   }
   const delivery = moneyToPaise(body.delivery, 'The delivery charge');
   if (subtotal + delivery > 2000000000) throw fail(400, 'bad_amount', 'This order is too large to record here.');
+  // Rentals first: if the equipment is not free, the order stays in review and nothing else changes. Trying again skips the booked ones.
+  const rentals = await query(`SELECT r.id, p.title, r.deposit_paise FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id WHERE r.order_id = $1 AND r.status = 'requested' ORDER BY r.id`, [id]);
+  const deposits = body.deposits && typeof body.deposits === 'object' ? body.deposits : {};
+  for (const r of rentals) if (r.deposit_paise === null && !has(deposits[r.id])) throw fail(400, 'deposit_required', `Type the refundable deposit you agreed for ${r.title}. Use 0 for none.`);
+  for (const r of rentals) {
+    try { await changeRental({ id: r.id, action: 'confirm', deposit: deposits[r.id] }, who); } catch (err) {
+      if (err.code === 'no_availability') throw fail(409, 'no_availability', `${r.title} is not free on every day of this rental. Agree other dates with the customer, or cancel that rental in Rentals, then approve.`);
+      throw err;
+    }
+  }
   try {
     await transaction([
-      [`WITH u AS (UPDATE medico_orders SET status = 'confirmed', subtotal_paise = $2::int, delivery_paise = $3::int, total_paise = $2::int + $3::int - discount_paise, updated_at = now()
+      [`WITH u AS (UPDATE medico_orders SET status = 'confirmed', approved_at = now(), subtotal_paise = $2::int, delivery_paise = $3::int, total_paise = $2::int + $3::int - discount_paise, updated_at = now()
                    WHERE id = $1 AND status = 'placed' RETURNING id),
-             a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $4, 'order_confirm', 'order', id, jsonb_build_object('delivery_paise', $3::int, 'priced', $5::int) FROM u)
+             a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $4, 'order_approve', 'order', id, jsonb_build_object('delivery_paise', $3::int, 'priced', $5::int) FROM u)
         SELECT (1 / count(*))::int AS ok FROM u`, [id, subtotal, delivery, who, fill.length]],
       ...fill,
-      // Stock is only taken where it is counted. Too little stops the whole confirmation.
-      ...items.flatMap((i) => [
-        [`SELECT id FROM medico_products WHERE id = $1 FOR UPDATE`, [i.product_id]],
-        [`WITH u AS (UPDATE medico_products SET stock_qty = stock_qty - $2::int, updated_at = now() WHERE id = $1 AND stock_qty >= $2::int RETURNING id),
-               m AS (INSERT INTO medico_stock_moves (product_id, change, reason, order_id) SELECT id, -$2::int, 'order_confirm', $3 FROM u)
-          SELECT 1 / (CASE WHEN EXISTS (SELECT 1 FROM u) OR NOT EXISTS (SELECT 1 FROM medico_products WHERE id = $1 AND stock_qty IS NOT NULL) THEN 1 ELSE 0 END) AS ok`, [i.product_id, i.qty, id]],
-      ]),
+      // The units were taken when the order was placed. This only covers a product that was first counted after that.
+      ...[...items].sort((a, b) => (a.product_id < b.product_id ? -1 : 1)).flatMap((i) => [shopOrders.lockProduct(i.product_id), shopOrders.takeStock(i.product_id, i.qty, id)]),
     ]);
   } catch (err) {
     if (!(err.code === '22012' || /division by zero/i.test(err.message || ''))) throw err;
     throw fail(409, 'stock_changed', 'There is not enough stock for this order, or someone else just changed it. Check the stock, then try again.');
   }
+  await mail.orderUpdate(id, 'approved');
   return { status: 'confirmed' };
 }
 
-/** Cancel an order that was not paid online. Stock it took goes back; if the customer had paid, it counts as refunded. */
-async function cancelConfirmed(id, who) {
+/**
+ * Decline or cancel. The units go back into stock, and rentals not yet handed over are cancelled.
+ * Money paid online is still to be paid back (refund_due); money staff collected counts as given back.
+ */
+async function cancelOrder(id, who, reason) {
   const [, rows] = await transaction([
     [`SELECT id FROM medico_orders WHERE id = $1 FOR UPDATE`, [id]],
-    [`WITH u AS (UPDATE medico_orders SET status = CASE WHEN paid_at IS NULL THEN 'cancelled' ELSE 'refunded' END, updated_at = now()
-                 WHERE id = $1 AND to_confirm AND status IN ('placed','confirmed','paid','packed','shipped') RETURNING id, status),
+    [`WITH u AS (UPDATE medico_orders SET status = CASE WHEN NOT to_confirm THEN 'refund_due' WHEN paid_at IS NULL THEN 'cancelled' ELSE 'refunded' END, decline_reason = NULLIF($3, ''), updated_at = now()
+                 WHERE id = $1 AND ((to_confirm AND status IN ('placed','confirmed','paid','packed','shipped')) OR (NOT to_confirm AND status IN ('paid','packed'))) RETURNING id, status),
            back AS (SELECT product_id, -sum(change)::int AS q FROM medico_stock_moves WHERE order_id = $1 AND EXISTS (SELECT 1 FROM u) GROUP BY product_id HAVING sum(change) < 0),
            p AS (UPDATE medico_products x SET stock_qty = x.stock_qty + back.q, updated_at = now() FROM back WHERE x.id = back.product_id AND x.stock_qty IS NOT NULL RETURNING x.id, back.q),
            m AS (INSERT INTO medico_stock_moves (product_id, change, reason, order_id) SELECT id, q, 'order_cancelled', $1 FROM p),
-           r AS (UPDATE medico_rental_requests SET status = 'cancelled', updated_at = now() WHERE order_id = $1 AND status = 'requested' AND EXISTS (SELECT 1 FROM u)),
-           a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $2, 'order_cancel', 'order', id, jsonb_build_object('to', status) FROM u)
-      SELECT status FROM u`, [id, who]],
+           r AS (UPDATE medico_rental_requests SET status = 'cancelled', updated_at = now() WHERE order_id = $1 AND status IN ('requested','confirmed') AND EXISTS (SELECT 1 FROM u)),
+           a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $2, 'order_cancel', 'order', id, jsonb_build_object('to', status, 'reason', $3::text) FROM u)
+      SELECT status FROM u`, [id, who, reason]],
   ]);
   if (!rows.length) throw fail(409, 'status_changed', 'This order can no longer be cancelled. Reload and check.');
   return { status: rows[0].status };
@@ -775,5 +819,5 @@ module.exports = {
   exportCsv, csvCell,
   listRentals, getRental, rentalCalendar, changeRental,
   cleanShopSettings, saveShopSettings, getShopSettings, SHOP_KEYS, recentAudit,
-  LOW_STOCK, ORDER_STATUSES, RENTAL_STATUSES, ID_TYPES, fail,
+  LOW_STOCK, LOW_AT, IN_REVIEW, ORDER_STATUSES, RENTAL_STATUSES, ID_TYPES, fail,
 };

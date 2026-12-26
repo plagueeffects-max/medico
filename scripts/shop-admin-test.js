@@ -81,7 +81,7 @@ const prod = (id, o = {}) => db.query(
 const row = async (id) => (await db.query(`SELECT * FROM medico_products WHERE id = $1`, [id]))[0];
 const auditRows = (action) => db.query(`SELECT * FROM medico_admin_audit WHERE action = $1 ORDER BY id`, [action]);
 let seq = 0;
-async function paidOrder(productId, { name = 'Test Buyer', qty = 1 } = {}) {
+async function paidOrder(productId, { name = 'Test Buyer', qty = 1, approve = true } = {}) {
   const items = [{ id: productId, qty }];
   const q = await orders.quote({ items });
   const o = await orders.createOrder({
@@ -93,6 +93,7 @@ async function paidOrder(productId, { name = 'Test Buyer', qty = 1 } = {}) {
   await orders.applyPayment({ razorpayOrderId: o.razorpayOrderId, payment: p });
   // Checkout refuses names with tags or formulas; the admin must still be safe if one is ever stored.
   await db.query(`UPDATE medico_orders SET buyer_name = $2 WHERE id = $1`, [o.orderId, name]);
+  if (approve) await okData(call('POST', 'shop-orders', { id: o.orderId, action: 'approve' }));
   return { id: o.orderId, payId: p.id, o };
 }
 const pendingOrder = async (productId, name = 'Pending Buyer') => {
@@ -260,10 +261,15 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.strictEqual(sum, -2 + 1); // the order hold plus the count correction
   });
 
-  await test('low and zero stock lists, and untracked products on sale', async () => {
-    await prod('s-low', { stock: 2 }); await prod('s-zero', { stock: 0 });
-    const o = await okData(call('GET', 'shop-stock'));
-    assert.ok(o.low.find((p) => p.id === 's-low') && o.zero.find((p) => p.id === 's-zero') && !o.low.find((p) => p.id === 's-zero'));
+  await test('inventory lists every product; the alert level is set per product and counted on the overview', async () => {
+    await prod('s-low', { stock: 2 }); await prod('s-zero', { stock: 0 }); await prod('s-lots', { stock: 9 }); await prod('s-none', { stock: null });
+    const state = async (id) => (await okData(call('GET', 'shop-stock'))).products.find((p) => p.id === id).state;
+    assert.deepStrictEqual(await Promise.all(['s-low', 's-zero', 's-lots', 's-none'].map(state)), ['low', 'out', 'ok', 'uncounted']);
+    const before = (await okData(call('GET', 'overview'))).stock_low;
+    await okData(call('POST', 'shop-stock', { productId: 's-lots', mode: 'level', level: 10 }));
+    assert.strictEqual(await state('s-lots'), 'low'); assert.strictEqual((await okData(call('GET', 'overview'))).stock_low, before + 1);
+    await okData(call('POST', 'shop-stock', { productId: 's-lots', mode: 'level', level: '' })); assert.strictEqual(await state('s-lots'), 'ok');
+    await rejected(call('POST', 'shop-stock', { productId: 's-lots', mode: 'level', level: -1 }), 400);
   });
 
   // ---------------- orders ----------------
@@ -346,9 +352,24 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.deepStrictEqual(rs.map((r) => r.status).sort(), [200, 409]);
     assert.strictEqual((await row('o-1')).stock_qty, stock0 - 2); // p released; paying and auth2 hold theirs
     assert.strictEqual((await auditRows('order_cancel')).length, 1);
-    // a paid order cannot be cancelled here
-    const paid = await paidOrder('o-1');
-    await rejected(call('POST', 'shop-orders', { id: paid.id, action: 'cancel' }), 409, /unpaid/);
+  });
+
+  await test('review: an order paid online waits for approval; declining needs a reason, gives stock back and asks for a refund', async () => {
+    const get = async (id) => (await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${id}` }))).order;
+    const stock0 = (await row('o-1')).stock_qty;
+    const a = await paidOrder('o-1', { approve: false }); const b = await paidOrder('o-1', { approve: false });
+    assert.deepStrictEqual([(await get(a.id)).review, (await get(a.id)).nextStatus], [true, null]);
+    assert.ok((await okData(call('GET', 'shop-orders', undefined, { qs: '?status=review' }))).orders.some((o) => o.id === a.id));
+    await rejected(call('POST', 'shop-orders', { id: a.id, action: 'status', to: 'packed' }), 409, /Approve/);
+    const rs = await Promise.all([1, 2].map(() => call('POST', 'shop-orders', { id: a.id, action: 'approve' })));
+    assert.deepStrictEqual(rs.map((r) => r.status).sort(), [200, 409], 'approved once');
+    assert.strictEqual((await get(a.id)).nextStatus, 'packed');
+    await rejected(call('POST', 'shop-orders', { id: b.id, action: 'cancel' }), 400, /why/i);
+    const rd = await Promise.all([1, 2].map(() => call('POST', 'shop-orders', { id: b.id, action: 'cancel', reason: 'Damaged in the store' })));
+    assert.deepStrictEqual(rd.map((r) => r.status).sort(), [200, 409]);
+    assert.deepStrictEqual([(await get(b.id)).status, (await get(b.id)).decline_reason], ['refund_due', 'Damaged in the store']);
+    assert.strictEqual((await row('o-1')).stock_qty, stock0 - 1, 'only the approved order keeps its unit');
+    assert.ok((await okData(call('GET', 'shop-orders'))).needsAction.some((o) => o.id === b.id), 'the refund is on the to-do list');
   });
 
   await test('invoice number: validated, unique, audited', async () => {
@@ -388,7 +409,7 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'refunded' }), 400);
   });
 
-  await test('order to confirm: staff set the open price and delivery, stock is taken once, payment recorded, cancel gives stock back', async () => {
+  await test('order to approve: staff set the open price, delivery and deposit in one step, stock is taken once, payment recorded, cancel gives stock back', async () => {
     await prod('cf-a', { price: null, stock: 5, gst: null, origin: null }); await prod('cf-b', { price: 200, stock: null, gst: null, origin: null });
     await db.query(`UPDATE medico_products SET rental_enabled = TRUE, rent_per_day = 100, rental_units = 1 WHERE id = 'cf-b'`);
     let n = 0;
@@ -405,9 +426,10 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     const d = await okData(call('GET', `shop-orders?id=${id}`));
     const open = d.items.find((i) => i.unit_price_paise === null);
     assert.ok(open && d.rentals.length === 1);
-    for (const [bad, why] of [[{ action: 'pay', via: 'cash' }, 409], [{ action: 'status', to: 'packed' }, 409], [{ action: 'confirm', delivery: 0 }, 400], [{ action: 'confirm', delivery: 0, prices: { [open.id]: 0 } }, 400]]) await rejected(act(id, bad), why);
-    assert.strictEqual(await stock(), 5);
-    const both = await Promise.all([1, 2].map(() => act(id, { action: 'confirm', delivery: 50, prices: { [open.id]: '1000' } })));
+    const price = { prices: { [open.id]: '1000' } }; const rid = d.rentals[0].id;
+    for (const [bad, why] of [[{ action: 'pay', via: 'cash' }, 409], [{ action: 'status', to: 'packed' }, 409], [{ action: 'approve', delivery: 0 }, 400], [{ action: 'approve', delivery: 0, prices: { [open.id]: 0 } }, 400], [{ action: 'approve', delivery: 0, ...price }, 400], [{ action: 'cancel' }, 400]]) await rejected(act(id, bad), why);
+    assert.strictEqual(await stock(), 3, 'the units are held from the moment the order is placed');
+    const both = await Promise.all([1, 2].map(() => act(id, { action: 'approve', delivery: 50, ...price, deposits: { [rid]: 500 } })));
     assert.deepStrictEqual(both.map((r) => r.status).sort(), [200, 409], 'two staff at once: one confirms');
     assert.strictEqual(await stock(), 3);
     const [o] = await db.query(`SELECT * FROM medico_orders WHERE id = $1`, [id]);
@@ -418,17 +440,29 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     const paid = (await okData(call('GET', `shop-orders?id=${id}`))).order; assert.deepStrictEqual([paid.status, paid.paid_via], ['packed', 'upi']);
     const [rent] = await db.query(`SELECT id FROM medico_rental_requests WHERE order_id = $1`, [id]);
     assert.strictEqual((await okData(call('GET', `shop-rentals?id=${rent.id}`))).rental.city, 'Srinagar');
-    await rejected(call('POST', 'shop-rentals', { id: rent.id, action: 'confirm' }), 400, /deposit/);
-    await okData(call('POST', 'shop-rentals', { id: rent.id, action: 'confirm', deposit: 500 }));
+    assert.deepStrictEqual((await db.query(`SELECT status, deposit_paise FROM medico_rental_requests WHERE id = $1`, [rent.id]))[0], { status: 'confirmed', deposit_paise: 50000 }, 'approving books the rental too');
     await okData(act(id, { action: 'cancel' })); await rejected(act(id, { action: 'cancel' }), 409);
     assert.strictEqual(await stock(), 5, 'stock is back');
     assert.deepStrictEqual((await db.query(`SELECT status FROM medico_orders WHERE id = $1`, [id])).map((r) => r.status), ['refunded'], 'it was paid, so it is refunded');
-    assert.strictEqual((await db.query(`SELECT status, deposit_paise FROM medico_rental_requests WHERE id = $1`, [rent.id]))[0].status, 'confirmed', 'a confirmed rental is not dropped silently');
+    assert.strictEqual((await db.query(`SELECT status, deposit_paise FROM medico_rental_requests WHERE id = $1`, [rent.id]))[0].status, 'cancelled', 'a rental not handed over yet goes with its order');
     const two = await mk(); const [x] = (await okData(call('GET', `shop-orders?id=${two}`))).items.filter((i) => i.unit_price_paise === null);
+    assert.strictEqual(await stock(), 3); await okData(act(two, { action: 'cancel', reason: 'Not reachable by phone' })); assert.strictEqual(await stock(), 5, 'declined: units are back');
+    assert.ok(x);
+    // First counted after the order was placed: approving takes the units, and too few stops it with nothing half saved
+    await db.query(`UPDATE medico_products SET stock_qty = NULL WHERE id = 'cf-a'`);
+    const three = await mk(); const [y] = (await okData(call('GET', `shop-orders?id=${three}`))).items.filter((i) => i.unit_price_paise === null);
     await db.query(`UPDATE medico_products SET stock_qty = 1 WHERE id = 'cf-a'`);
-    await rejected(act(two, { action: 'confirm', delivery: 0, prices: { [x.id]: 10 } }), 409, /stock/); assert.strictEqual(await stock(), 1);
-    const kept = await db.query(`SELECT unit_price_paise FROM medico_order_items WHERE id = $1`, [x.id]); assert.strictEqual(kept[0].unit_price_paise, null, 'nothing half saved');
-    await okData(act(two, { action: 'cancel' })); assert.strictEqual(await stock(), 1, 'an unconfirmed order took nothing');
+    await rejected(act(three, { action: 'approve', delivery: 0, prices: { [y.id]: 10 } }), 409, /stock/); assert.strictEqual(await stock(), 1);
+    assert.strictEqual((await db.query(`SELECT unit_price_paise FROM medico_order_items WHERE id = $1`, [y.id]))[0].unit_price_paise, null, 'nothing half saved');
+    await okData(act(three, { action: 'cancel', reason: 'Out of stock' })); assert.strictEqual(await stock(), 1, 'it held nothing, so nothing comes back');
+    // Rentals only: one approval books it. If the equipment is taken, the order stays in review
+    const only = (async (from, to) => { const cart = { items: [], rentals: [{ id: 'cf-b', from, to, qty: 1 }] }; const q = await orders.quote(cart); n += 1;
+      return (await orders.createOrder({ ...cart, mode: 'confirm', buyer: { name: 'Rent Only', phone: `94190${70000 + n}` }, address: { line1: '12 Test Road', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190001' }, consent: true, expectedTotalPaise: q.totalPaise, idempotencyKey: `cf-key-only-${n}` }, `ip-only-${n}`)).orderId; });
+    const r1 = await only(day(10), day(12)); const r2 = await only(day(11), day(13));
+    const dep = async (o) => { const v = await okData(call('GET', `shop-orders?id=${o}`)); return { action: 'approve', delivery: 0, deposits: { [v.rentals[0].id]: 0 } }; };
+    await okData(act(r1, await dep(r1))); await rejected(act(r2, await dep(r2)), 409, /not free/);
+    const v1 = await okData(call('GET', `shop-orders?id=${r1}`)); assert.deepStrictEqual([v1.order.status, v1.order.nextStatus, v1.rentals[0].status], ['confirmed', null, 'confirmed']);
+    assert.strictEqual((await okData(call('GET', `shop-orders?id=${r2}`))).order.review, true);
   });
 
   await test('the internal ip= line is never shown and never removed', async () => {

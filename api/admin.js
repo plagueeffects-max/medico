@@ -86,9 +86,11 @@ const me = (req, res, q, user) => ok(res, { email: user.sub, ai: aiConfigured() 
 /* ---------------- overview ---------------- */
 async function overview(req, res) {
   const [c] = await query(`SELECT
-      (SELECT count(*)::int FROM medico_orders o WHERE status = 'placed' AND EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)) AS orders_new,
-      (SELECT count(*)::int FROM medico_orders WHERE status IN ('paid','confirmed')) AS orders_to_pack,
-      (SELECT count(*)::int FROM medico_rental_requests WHERE status = 'requested') AS rentals_new,
+      (SELECT count(*)::int FROM medico_orders o WHERE ${shop.IN_REVIEW}) AS orders_new,
+      (SELECT count(*)::int FROM medico_orders o WHERE status IN ('paid','confirmed') AND NOT ${shop.IN_REVIEW} AND EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)) AS orders_to_pack,
+      (SELECT count(*)::int FROM medico_products WHERE is_visible AND stock_qty = 0) AS stock_out,
+      (SELECT count(*)::int FROM medico_products WHERE is_visible AND stock_qty > 0 AND stock_qty <= ${shop.LOW_AT}) AS stock_low,
+      (SELECT count(*)::int FROM medico_rental_requests r WHERE status = 'requested' AND NOT EXISTS (SELECT 1 FROM medico_orders o WHERE o.id = r.order_id AND o.status = 'placed')) AS rentals_new,
       (SELECT count(*)::int FROM medico_inquiries WHERE status = 'new') AS inquiries_new,
       (SELECT count(*)::int FROM medico_blog_posts WHERE status = 'published') AS posts_live,
       (SELECT count(*)::int FROM medico_blog_posts WHERE status = 'published' AND published_at > now() - interval '30 days') AS posts_month,

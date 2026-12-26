@@ -25,13 +25,13 @@ function composePlaced(o, items, rentals, s) {
     ...(o.offer_label ? [`Offer: ${o.offer_label}`] : []),
   ];
   const out = [{
-    to: s.email, subject: `New order ${o.id} to confirm`,
-    text: ['Call the customer to confirm this order. Nothing has been paid.', '', ...list, '', 'The name, phone and address are in Admin > Orders or Admin > Rentals.'].join('\n'),
+    to: s.email, subject: `New order ${o.id} to approve`,
+    text: ['Call the customer, then approve or decline this order. Nothing has been paid.', '', ...list, '', 'The name, phone and address are in Admin > Orders.'].join('\n'),
   }];
   if (o.buyer_email) {
     out.push({
       to: o.buyer_email, reply_to: s.email, subject: `We have your order ${o.id}`,
-      text: ['Thank you. We will call you to confirm the price, delivery and how to pay. Nothing has been charged.', '', `Order number: ${o.id}`, '', ...list, '',
+      text: ['Thank you. We are checking your order and will call you to agree the price, delivery and how to pay. Nothing has been charged.', '', `Order number: ${o.id}`, '', ...list, '',
         `Questions? Call ${s.phone} and quote the order number.`, '', 'Medico Scientific Service Centre'].join('\n'),
     });
   }
@@ -49,7 +49,7 @@ function compose(o, items, s) {
   const out = [{
     to: s.email,
     subject: refund ? `Refund needed: order ${o.id}` : `New paid order ${o.id}, ${rupees(o.total_paise)}`,
-    text: [refund ? 'This payment arrived after the stock ran out. Refund it in the Razorpay dashboard.' : 'A new order is paid and ready to pack.',
+    text: [refund ? 'This payment arrived after the stock ran out. Refund it in the Razorpay dashboard.' : 'A new order is paid. Approve it in the admin, then pack it.',
       '', ...bill, '', 'The buyer and address are in Admin > Orders.'].join('\n'),
   }];
   if (o.buyer_email && !refund) {
@@ -81,6 +81,25 @@ async function orderPlaced(id) {
   }
 }
 
+/** Tells the buyer that the order moved on: approved, shipped or declined. */
+function composeUpdate(o, kind, s) {
+  const lines = {
+    approved: ['Your order is approved', 'We have checked your order and are getting it ready.'],
+    shipped: ['Your order is on its way', `Courier: ${o.courier}`, `Tracking number: ${o.tracking_number}`],
+    declined: ['Your order was cancelled', ...(o.decline_reason ? [`Reason: ${o.decline_reason}`] : []), ...(o.status === 'refund_due' ? ['Your payment will be sent back to you.'] : [])],
+  }[kind];
+  return { to: o.buyer_email, reply_to: s.email, subject: `${lines[0]}: ${o.id}`, text: [...lines.slice(1), '', `Order number: ${o.id}`, '', `Questions? Call ${s.phone} and quote the order number.`, '', 'Medico Scientific Service Centre'].join('\n') };
+}
+async function orderUpdate(id, kind) {
+  if (!configured()) return;
+  try {
+    const [o] = await query('SELECT * FROM medico_orders WHERE id = $1', [id]);
+    if (o && o.buyer_email) await withTimeout(send(`order-${kind}-${id}`, composeUpdate(o, kind, await getSettings())), 4000);
+  } catch (err) {
+    console.error('[shop mail] not sent for order', id, err.message);
+  }
+}
+
 async function orderPaid(id) {
   if (!configured()) return;
   try {
@@ -93,4 +112,4 @@ async function orderPaid(id) {
   }
 }
 
-module.exports = { configured, send, orderPaid, orderPlaced, compose, composePlaced };
+module.exports = { configured, send, orderPaid, orderPlaced, orderUpdate, compose, composePlaced };

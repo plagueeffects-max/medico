@@ -40,6 +40,7 @@ async function shopSchema() {
     `price_max NUMERIC(12,2)`,
     `sale_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
     `stock_qty INT CHECK (stock_qty IS NULL OR stock_qty >= 0)`,
+    `low_stock_at INT CHECK (low_stock_at IS NULL OR low_stock_at >= 0)`,
     `rental_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
     `rent_per_day NUMERIC(12,2)`,
     `rental_deposit NUMERIC(12,2)`,
@@ -188,6 +189,8 @@ async function shopSchema() {
     CHECK (status IN ('pending_payment','placed','confirmed','paid','packed','shipped','delivered','cancelled','expired','refund_due','refunded'))`);
   await q(`ALTER TABLE medico_orders ADD COLUMN IF NOT EXISTS to_confirm BOOLEAN NOT NULL DEFAULT FALSE`);
   await q(`ALTER TABLE medico_orders ADD COLUMN IF NOT EXISTS paid_via VARCHAR(20)`);
+  await q(`ALTER TABLE medico_orders ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ`);
+  await q(`ALTER TABLE medico_orders ADD COLUMN IF NOT EXISTS decline_reason VARCHAR(200)`);
   await q(`ALTER TABLE medico_order_items ALTER COLUMN unit_price_paise DROP NOT NULL`);
   await q(`ALTER TABLE medico_rental_requests ALTER COLUMN deposit_paise DROP NOT NULL`);
   // A rental booked through the cart belongs to that order, which holds the address and the offer
