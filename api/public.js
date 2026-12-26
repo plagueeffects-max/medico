@@ -135,8 +135,8 @@ module.exports = async (req, res) => {
   const q = getQuery(req);
   const fn = ROUTES[routeOf(req, q)];
   if (!fn) return send(res, 404, { success: false, message: 'Not found.' });
-  // robots.txt and the sitemap stay open to everyone: they are written for machines
-  if (!['robots', 'sitemap', 'llms', 'indexnow-key'].includes(routeOf(req, q)) && refuse(req, res, 'public', 120)) return undefined;
+  // robots.txt and the sitemap stay open to everyone: they are written for machines. Pictures too: og() fetches them itself
+  if (!['media', 'robots', 'sitemap', 'llms', 'indexnow-key'].includes(routeOf(req, q)) && refuse(req, res, 'public', 120)) return undefined;
   try {
     return await fn(req, res, q);
   } catch (err) {

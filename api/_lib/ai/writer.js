@@ -197,9 +197,12 @@ const MODEL = /\b(?:Philips|Schiller|Shalya|ResMed|BMC|Mindray|Dr[aä]ger|GE|Med
  * Metal near an MRI scanner can kill, and only the label on the cylinder says if it may go in. A general article
  * never says so, even though product pages mention it: such sentences are cut here, not left to the prompt.
  */
-const dropMri = (html) => html
-  .replace(/[^.!?<>]*\b(?:MRI|(?:non-?)?magnetic)\b[^.!?<>]*(?:[.!?]+|(?=<))/gi, '')
-  .replace(/<(p|li|h[23])>\s*<\/\1>/g, '');
+const MRI = /\bMRI\b|magnetic/i;
+const dropMri = (html) => html.replace(/<(p|li|h[23]|td)\b[^>]*>((?:(?!<\/?(?:p|li|h[23]|td|ul|ol)\b)[\s\S])*)<\/\1>/g, (block, tag, inner) => {
+  if (!MRI.test(inner)) return block;
+  const kept = inner.split(/(?<=[.!?])\s+/).filter((s) => !MRI.test(s)).join(' ').trim();
+  return kept || tag === 'td' ? `<${tag}>${kept}</${tag}>` : '';
+});
 
 /** Clean the AI's HTML and drop links it made up. Allowed: our visible products, our own pages, news and links in the details. */
 function tidy(html, { facts, details = {}, news = [] }) {
@@ -222,7 +225,7 @@ function problems(html, ctx) {
   const list = [];
   let score = 0;
   const add = (weight, items, text) => { if (items.length) { score += weight * items.length; list.push(`${text}: ${items.join(' | ')}`); } };
-  add(6, (plainText(html).match(/[^.!?]*\b(?:stop|pause|interrupt|discontinue|turn off)\b[^.!?]{0,25}\b(?:therapy|treatment|oxygen)\b[^.!?]*[.!?]/gi) || []).slice(0, 3).map((x) => clip(x.trim(), 160)), 'Dangerous: tells a patient to stop treatment. Say to switch to the backup and call the doctor or an ambulance');
+  add(6, (plainText(html).match(/[^.!?]*\b(?:stop|pause|interrupt|discontinue|turn off)\b[^.!?]{0,25}\b(?:therapy|treatment|oxygen)\b[^.!?]*[.!?]/gi) || []).filter((x) => !/\b(never|not|don't|without|after use|not in use|finished)\b/i.test(x)).slice(0, 3).map((x) => clip(x.trim(), 160)), 'Dangerous: tells a patient to stop treatment. Say to switch to the backup and call the doctor or an ambulance');
   add(5, inv.inventedPrices, 'Made-up prices, remove them');
   add(5, inv.unknownModels, 'Models we did not supply, remove them or use one of our products');
   add(2, inv.untraceableNumbers, 'Numbers nobody supplied. Remove the number, unless it only counts things in the article');
@@ -339,6 +342,9 @@ if (require.main === module) {
   assert(a.bannedWords.some((w) => w.startsWith('moreover')) && a.bannedWords.some((w) => w.startsWith('in order to')));
   assert.strictEqual(a.headingsWithColons, 1);
   assert.strictEqual(dropMri('<p>Keep it upright. Cylinders are non-magnetic, so they can enter MRI suites. Close the valve.</p><ul><li>Non-magnetic</li><li>Light</li></ul>'), '<p>Keep it upright. Close the valve.</p><ul><li>Light</li></ul>');
+  assert.strictEqual(dropMri('<p>The 3.1 litre <a href="/product/x">cylinder</a> is non-magnetic. It weighs 3.5 kg.</p>'), '<p>It weighs 3.5 kg.</p>');
+  const danger = (s) => problems(`<p>${s}</p>`, { facts: { products: [], names: [] }, settings: {} }).list.some((x) => x.startsWith('Dangerous'));
+  assert(danger('If saturation falls, stop therapy and troubleshoot.') && !danger('Turn off the oxygen at the valve after use.') && !danger('Never stop oxygen without asking the doctor.'));
   assert(withDisclaimer('<p>x</p>').includes('not medical advice'));
   const u = untraceableNumbers('<p>Units draw 300 watts. Founded in 2000. We have 5 engineers.</p>', '{"x":"5 engineers"}');
   assert.strictEqual(u.length, 1); assert(u[0].startsWith('300'));

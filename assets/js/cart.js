@@ -316,7 +316,7 @@
     function renderSummary(q) {
       paintSums($('sum-rows'), q);
       showCode(q);
-      $('sum-note').textContent = q && q.mode === 'confirm' ? 'You pay nothing now. We call you to confirm the order and how to pay.' : 'Prices include GST. You see this same total again before you pay.';
+      $('sum-note').textContent = q && q.mode === 'confirm' ? 'You pay nothing now. We call you to confirm the order and how to pay.' : `${q && q.mode === 'online' ? 'Prices include GST. ' : ''}You see this same total again before you pay.`;
       let note = '';
       let can = false;
       if (q) {
