@@ -7,7 +7,9 @@ const PAID = `paid_at IS NOT NULL AND status NOT IN ('cancelled','expired','refu
 // and an order that is refunded, or owed a refund, does not count at all.
 const SOURCES = {
   sales: `SELECT o.paid_at AS at, (o.total_paise - COALESCE((SELECT sum(p.refunded_paise) FROM medico_payments p WHERE p.order_id = o.id), 0)) / 100.0 AS v FROM medico_orders o WHERE ${PAID}`,
-  orders: `SELECT paid_at AS at, 1 AS v FROM medico_orders WHERE ${PAID}`,
+  // An order to confirm counts from the day it was placed; an online one once it is paid
+  orders: `SELECT CASE WHEN to_confirm THEN created_at ELSE paid_at END AS at, 1 AS v FROM medico_orders o
+    WHERE ((to_confirm AND status NOT IN ('cancelled','refunded')) OR (NOT to_confirm AND ${PAID})) AND EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)`,
   rentals: `SELECT created_at AS at, 1 AS v FROM medico_rental_requests`,
   enquiries: `SELECT created_at AS at, 1 AS v FROM medico_inquiries`,
 };

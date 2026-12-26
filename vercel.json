@@ -59,7 +59,7 @@
       "continue": true
     },
     {
-      "src": "/admin(-[a-z]+\\.html)?/?",
+      "src": "/admin(-[a-z]+\\.html|/login)?/?",
       "headers": {
         "X-Robots-Tag": "noindex, nofollow",
         "Cache-Control": "no-store"
@@ -67,24 +67,67 @@
       "continue": true
     },
     {
+      "src": "/index\\.html",
+      "status": 308,
+      "headers": {
+        "Location": "/"
+      }
+    },
+    {
+      "src": "/privacy-policy\\.html",
+      "status": 308,
+      "headers": {
+        "Location": "/privacy"
+      }
+    },
+    {
+      "src": "/admin-login\\.html",
+      "status": 308,
+      "headers": {
+        "Location": "/admin/login"
+      }
+    },
+    {
+      "src": "/admin-dashboard\\.html",
+      "status": 308,
+      "headers": {
+        "Location": "/admin"
+      }
+    },
+    {
+      "src": "/(about|shop|rental|blog|terms|cart|checkout|order)\\.html",
+      "status": 308,
+      "headers": {
+        "Location": "/$1"
+      }
+    },
+    {
       "src": "/admin/?",
+      "dest": "/admin-dashboard.html"
+    },
+    {
+      "src": "/admin/login/?",
       "dest": "/admin-login.html"
+    },
+    {
+      "src": "/(about|shop|rental|blog|terms|privacy)/?",
+      "dest": "/api/render?page=$1"
+    },
+    {
+      "src": "/(shop|rental)/([^/]+)/?",
+      "dest": "/api/render?page=$1&slug=$2"
+    },
+    {
+      "src": "/(cart|checkout)/?",
+      "dest": "/$1.html"
+    },
+    {
+      "src": "/order(/[^/]+)?/?",
+      "dest": "/order.html"
     },
     {
       "src": "/",
       "dest": "/api/render?page=index"
-    },
-    {
-      "src": "/index\\.html",
-      "dest": "/api/render?page=index"
-    },
-    {
-      "src": "/(about|shop|rental|blog|terms)\\.html",
-      "dest": "/api/render?page=$1"
-    },
-    {
-      "src": "/privacy-policy\\.html",
-      "dest": "/api/render?page=privacy"
     },
     {
       "src": "/blog-post\\.html",

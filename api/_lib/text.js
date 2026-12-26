@@ -29,4 +29,7 @@ const readTimeOf = (html) => `${Math.max(2, Math.round(plainText(html).split(/\s
 const str = (v, max = 5000) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const strList = (v, maxItems = 30, max = 300) => (Array.isArray(v) ? v.map((x) => str(x, max)).filter(Boolean).slice(0, maxItems) : []);
 
-module.exports = { slugify, plainText, escHtml, rootPath, readTimeOf, str, strList };
+/** "Sleep & NIV" -> "sleep-niv": the last part of /shop/<category>. products-data.js has the same rule. */
+const catSlug = (c) => String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+module.exports = { catSlug, slugify, plainText, escHtml, rootPath, readTimeOf, str, strList };

@@ -128,7 +128,7 @@ async function http(method, url, raw, headers = {}) {
 
 (async () => {
   await setup();
-  await saveSettings({ shop_open: true });
+  await saveSettings({ shop_delivery_charge: 0, shop_open: true });
 
   await test('route table: unknown route 404, GET on a POST route 405, order needs a token', async () => {
     assert.strictEqual((await http('POST', '/api/shop/nope', '{}')).status, 404);
@@ -156,25 +156,26 @@ async function http(method, url, raw, headers = {}) {
   await addProduct('q-nogst', { gst: null });
   await addProduct('q-big', { price: 600000, stock: 1 });
 
-  await test('quote: prices come from the database; unbuyable items get a reason', async () => {
+  await test('quote: prices come from the database; items that cannot be ordered get a reason', async () => {
     const q = await orders.quote({ items: [{ id: 'q-ok', qty: 2 }, { id: 'q-nostock', qty: 1 }, { id: 'q-unconfirmed', qty: 1 }, { id: 'q-nogst', qty: 1 }, { id: 'nope', qty: 1 }] });
     const by = Object.fromEntries(q.items.map((i) => [i.id, i]));
     assert.strictEqual(by['q-ok'].unitPaise, 149900);
     assert.strictEqual(by['q-ok'].linePaise, 299800);
     assert.strictEqual(by['q-nostock'].reason, 'out_of_stock');
-    assert.strictEqual(by['q-unconfirmed'].reason, 'quote_only');
-    assert.strictEqual(by['q-nogst'].reason, 'quote_only');
+    assert.strictEqual(by['q-unconfirmed'].ok, true);
+    assert.strictEqual(by['q-nogst'].ok, true);
+    assert.strictEqual(q.mode, 'confirm', 'one line without a GST rate means no online payment');
+    assert.strictEqual((await orders.quote({ items: [{ id: 'q-ok', qty: 2 }] })).mode, 'online');
     assert.strictEqual(by.nope.reason, 'not_found');
     assert.strictEqual(q.canOrder, false);
   });
 
-  await test('quote: quantity cap per item and the Rs 5,00,000 limit', async () => {
+  await test('quote: quantity cap per item; above Rs 5,00,000 the order is confirmed by phone', async () => {
     const cap = await orders.quote({ items: [{ id: 'q-ok', qty: 11 }] });
     assert.strictEqual(cap.items[0].reason, 'qty_limit');
     const big = await orders.quote({ items: [{ id: 'q-big', qty: 1 }] });
-    assert.strictEqual(big.overLimit, true);
-    assert.strictEqual(big.canOrder, false);
-    await rejectsWith(place([{ id: 'q-big', qty: 1 }]), 'over_limit');
+    assert.deepStrictEqual([big.mode, big.canOrder], ['confirm', true]);
+    await rejectsWith(place([{ id: 'q-big', qty: 1 }]), 'mode_changed');
   });
 
   await test('quote: delivery charge and free-delivery threshold', async () => {
@@ -728,10 +729,24 @@ async function http(method, url, raw, headers = {}) {
   // ---------- rentals ----------
   await addProduct('rent-1', { sale: false, stock: null, rent: { perDay: 500, deposit: 5000, units: 2 } });
   const tomorrow = (n) => new Date(Date.now() + (5.5 * 3600 + n * 86400) * 1000).toISOString().slice(0, 10);
+  /** Rent through the cart, like the browser does. A line that cannot be booked rejects with that line's reason. */
+  const createRental = async (b, ip) => {
+    const body = { items: [], rentals: [{ id: b.productId, from: b.from, to: b.to, qty: b.qty }], code: b.code };
+    const q = await orders.quote(body);
+    let o;
+    try {
+      o = await orders.createOrder({ ...body, mode: 'confirm', buyer: b.buyer, address: addr, consent: b.consent, expectedTotalPaise: b.expectedTotalPaise ?? q.totalPaise, idempotencyKey: `rent-key-${nextIp()}` }, ip);
+    } catch (e) {
+      if (e.code === 'item_unavailable') e.code = e.extra.quote.rentals.find((l) => !l.ok).reason;
+      throw e;
+    }
+    const [row] = await db.query(`SELECT * FROM medico_rental_requests WHERE order_id = $1`, [o.orderId]);
+    return { requestId: row.id, days: q.rentals[0].days, rentPaise: row.rent_paise, depositPaise: row.deposit_paise, row, order: o, quote: q };
+  };
   const rentBody = (from, to, qty = 1, over = {}) => ({ productId: 'rent-1', from: tomorrow(from), to: tomorrow(to), qty, buyer: { name: 'Rent Buyer', phone: nextPhone() }, consent: true, ...over });
 
   await test('rental: price is rent x days x qty plus deposit, from the database', async () => {
-    const r = await rental.createRental(rentBody(1, 3, 2), nextIp());
+    const r = await createRental(rentBody(1, 3, 2), nextIp());
     assert.strictEqual(r.days, 3);
     assert.strictEqual(r.rentPaise, 50000 * 3 * 2);
     assert.strictEqual(r.depositPaise, 500000 * 2);
@@ -742,54 +757,112 @@ async function http(method, url, raw, headers = {}) {
   await test('rental: overlapping dates are checked day by day against confirmed and out bookings', async () => {
     await addProduct('rent-2', { sale: false, stock: null, rent: { perDay: 300, deposit: 1000, units: 1 } });
     const body = (from, to, o = {}) => rentBody(from, to, 1, { productId: 'rent-2', ...o });
-    const a = await rental.createRental(body(10, 14), nextIp());
+    const a = await createRental(body(10, 14), nextIp());
     // a plain request holds nothing, so the same days can still be asked for
-    await rental.createRental(body(10, 14), nextIp());
+    await createRental(body(10, 14), nextIp());
     assert.strictEqual(await rental.confirmRental(a.requestId), true);
-    await rejectsWith(rental.createRental(body(12, 16), nextIp()), 'no_availability');    // overlaps the end
-    await rejectsWith(rental.createRental(body(8, 10), nextIp()), 'no_availability');     // overlaps one day at the start
-    await rejectsWith(rental.createRental(body(11, 12), nextIp()), 'no_availability');    // inside
-    await rejectsWith(rental.createRental(body(9, 20), nextIp()), 'no_availability');     // around
-    const before = await rental.createRental(body(8, 9), nextIp());                        // touching but free
-    const after = await rental.createRental(body(15, 16), nextIp());
+    await rejectsWith(createRental(body(12, 16), nextIp()), 'no_availability');    // overlaps the end
+    await rejectsWith(createRental(body(8, 10), nextIp()), 'no_availability');     // overlaps one day at the start
+    await rejectsWith(createRental(body(11, 12), nextIp()), 'no_availability');    // inside
+    await rejectsWith(createRental(body(9, 20), nextIp()), 'no_availability');     // around
+    const before = await createRental(body(8, 9), nextIp());                        // touching but free
+    const after = await createRental(body(15, 16), nextIp());
     assert.ok(before.requestId && after.requestId);
     // staff cannot confirm an overlapping request either (guard re-checks at confirm time)
     const [overlapping] = await db.query(`SELECT id FROM medico_rental_requests WHERE product_id = 'rent-2' AND status = 'requested' AND from_date = $1::date AND to_date = $2::date`, [tomorrow(10), tomorrow(14)]);
     assert.strictEqual(await rental.confirmRental(overlapping.id), false);
     // out bookings count too
     await db.query(`UPDATE medico_rental_requests SET status = 'out' WHERE id = $1`, [a.requestId]);
-    await rejectsWith(rental.createRental(body(12, 13), nextIp()), 'no_availability');
+    await rejectsWith(createRental(body(12, 13), nextIp()), 'no_availability');
     // returned or cancelled bookings free the days
     await db.query(`UPDATE medico_rental_requests SET status = 'returned' WHERE id = $1`, [a.requestId]);
-    assert.ok((await rental.createRental(body(12, 13), nextIp())).requestId);
+    assert.ok((await createRental(body(12, 13), nextIp())).requestId);
   });
 
   await test('rental: two confirms racing for the last unit, one wins', async () => {
     await addProduct('rent-3', { sale: false, stock: null, rent: { perDay: 300, deposit: 1000, units: 1 } });
-    const mk = () => rental.createRental(rentBody(30, 33, 1, { productId: 'rent-3' }), nextIp());
+    const mk = () => createRental(rentBody(30, 33, 1, { productId: 'rent-3' }), nextIp());
     const [a, b] = [await mk(), await mk()];
     const res = await Promise.all([rental.confirmRental(a.requestId), rental.confirmRental(b.requestId)]);
     assert.strictEqual(res.filter(Boolean).length, 1);
   });
 
   await test('rental: bad dates, past dates, too many units, not rentable, consent', async () => {
-    await rejectsWith(rental.createRental(rentBody(3, 1), nextIp()), 'bad_dates');
-    await rejectsWith(rental.createRental(rentBody(-3, 1), nextIp()), 'bad_dates');
-    await rejectsWith(rental.createRental(rentBody(1, 200), nextIp()), 'bad_dates');
-    await rejectsWith(rental.createRental(rentBody(1, 2, 3), nextIp()), 'no_availability');
-    await rejectsWith(rental.createRental(rentBody(1, 2, 1, { productId: 'q-ok' }), nextIp()), 'not_rentable');
-    // Rentals take no payment, so a closed shop does not stop a request: it gets as far as the item check
+    await rejectsWith(createRental(rentBody(3, 1), nextIp()), 'bad_dates');
+    await rejectsWith(createRental(rentBody(-3, 1), nextIp()), 'bad_dates');
+    await rejectsWith(createRental(rentBody(1, 200), nextIp()), 'bad_dates');
+    await rejectsWith(createRental(rentBody(1, 2, 3), nextIp()), 'no_availability');
+    await rejectsWith(createRental(rentBody(1, 2, 1, { productId: 'q-ok' }), nextIp()), 'not_rentable');
     await saveSettings({ shop_open: false });
-    try { await rejectsWith(rental.createRental(rentBody(1, 2, 3), nextIp()), 'no_availability'); } finally { await saveSettings({ shop_open: true }); }
-    await rejectsWith(rental.createRental(rentBody(1, 2, 1, { consent: false }), nextIp()), 'consent_required');
-    await rejectsWith(rental.createRental({ ...rentBody(1, 2), from: '2026-02-30' }, nextIp()), 'bad_dates');
+    try { await rejectsWith(createRental(rentBody(1, 2), nextIp()), 'shop_closed'); } finally { await saveSettings({ shop_open: true }); }
+    await rejectsWith(createRental(rentBody(1, 2, 1, { consent: false }), nextIp()), 'consent_required');
+    await rejectsWith(createRental({ ...rentBody(1, 2), from: '2026-02-30' }, nextIp()), 'bad_dates');
   });
 
-  await test('rental: via the HTTP handler returns { success, requestId, rentPaise, depositPaise }', async () => {
-    const r = await http('POST', '/api/shop/rental', JSON.stringify(rentBody(40, 41)), {});
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.success, true);
-    assert.ok(r.json.requestId && r.json.rentPaise === 100000 && r.json.depositPaise === 500000);
+  await test('rental: the live total over HTTP, and why a date cannot be booked', async () => {
+    const ask = (b) => http('POST', '/api/shop/rental-quote', JSON.stringify(b), {});
+    const r = await ask(rentBody(40, 41));
+    assert.deepStrictEqual([r.status, r.json.success, r.json.days, r.json.rentPaise, r.json.depositPaise], [200, true, 2, 100000, 500000]);
+    const bad = await ask(rentBody(1, 2, 3));
+    assert.deepStrictEqual([bad.status, bad.json.code], [409, 'no_availability']);
+  });
+
+  // ---------- orders the shop confirms by phone ----------
+  const confirmOrder = async (cart, o = {}) => {
+    const q = await orders.quote({ ...cart, code: o.code });
+    const r = await orders.createOrder({ ...cart, code: o.code, mode: o.mode || q.mode, buyer: { name: 'Phone Buyer', phone: o.phone || nextPhone() }, address: addr, consent: true, expectedTotalPaise: o.expected ?? q.totalPaise, idempotencyKey: o.key || `c-key-${nextIp()}` }, o.ip || nextIp());
+    return { q, ...r };
+  };
+
+  await test('order to confirm: a mixed cart with an open price and an open deposit is placed, nothing is called free', async () => {
+    await addProduct('c-none', { price: null, stock: null, sale: false, gst: null, origin: null });
+    await addProduct('c-price', { price: 1000, stock: 4, sale: false });
+    await addProduct('c-rent', { sale: false, stock: null, rent: { perDay: 100, deposit: null, units: 2 } });
+    await saveSettings({ shop_delivery_charge: null });
+    try {
+      const cart = { items: [{ id: 'c-none', qty: 1 }, { id: 'c-price', qty: 2 }], rentals: [{ id: 'c-rent', from: tomorrow(1), to: tomorrow(5), qty: 1 }] };
+      const o = await confirmOrder(cart);
+      assert.strictEqual(o.q.mode, 'confirm');
+      assert.deepStrictEqual(o.q.open, { price: true, deposit: true, delivery: true });
+      assert.deepStrictEqual([o.q.subtotalPaise, o.q.rentPaise, o.q.depositPaise, o.q.totalPaise], [200000, 50000, 0, 250000]);
+      assert.strictEqual(o.status, 'placed');
+      assert.ok(!('razorpayOrderId' in o));
+      const row = await orderRow(o.orderId);
+      assert.deepStrictEqual([row.status, row.to_confirm, row.total_paise, row.hold_expires_at, row.razorpay_order_id], ['placed', true, 200000, null, null]);
+      assert.strictEqual(await stockOf('c-price'), 4, 'no stock is taken before staff confirm');
+      const seen = (await orders.getOrder(o.orderId, o.token)).order;
+      assert.deepStrictEqual([seen.totalPaise, seen.items.length, seen.rentals.length, seen.open.price, seen.open.deposit], [250000, 2, 1, true, true]);
+      assert.strictEqual(seen.rentals[0].depositPaise, null);
+      const mails = mail.composePlaced({ ...row, buyer_email: 'a@b.co' }, await db.query(`SELECT * FROM medico_order_items WHERE order_id = $1`, [o.orderId]), [{ title: 'Bed', qty: 1, from_date: tomorrow(1), to_date: tomorrow(5), rent_paise: 50000, deposit_paise: null }], { email: 's@b.co', phone: '1' });
+      assert.match(mails[1].text, /price to be confirmed/); assert.match(mails[1].text, /deposit to be confirmed/); assert.ok(!mails[0].text.includes('Phone Buyer'));
+      await orders.releaseExpired({ limit: 50 });
+      assert.strictEqual((await orderRow(o.orderId)).status, 'placed', 'the expiry sweep leaves it alone');
+    } finally { await saveSettings({ shop_delivery_charge: 0 }); }
+  });
+
+  await test('order to confirm: same key gives the same order, a wrong mode or total is refused, and it can never be paid online', async () => {
+    const cart = { items: [{ id: 'c-price', qty: 1 }] };
+    const phone = nextPhone();
+    const a = await confirmOrder(cart, { key: 'c-same-key-1', phone });
+    const b = await confirmOrder(cart, { key: 'c-same-key-1', phone });
+    assert.deepStrictEqual([b.orderId, b.token, b.status], [a.orderId, a.token, 'placed']);
+    await rejectsWith(confirmOrder(cart, { mode: 'online' }), 'mode_changed');
+    await rejectsWith(confirmOrder(cart, { expected: 1 }), 'price_changed');
+    await addProduct('c-online', { price: 500, stock: 3 });
+    await rejectsWith(confirmOrder({ items: [{ id: 'c-online', qty: 1 }] }, { mode: 'confirm' }), 'mode_changed');
+    await db.query(`UPDATE medico_products SET stock_qty = 0 WHERE id = 'c-online'`);
+    await rejectsWith(confirmOrder({ items: [{ id: 'c-online', qty: 1 }] }), 'item_unavailable');
+  });
+
+  await test('order to confirm: three waiting orders per phone a day; a past date blocks only its own line', async () => {
+    const cart = { items: [{ id: 'c-none', qty: 1 }] };
+    const phone = nextPhone();
+    for (let i = 0; i < 3; i += 1) await confirmOrder(cart, { phone });
+    await rejectsWith(confirmOrder(cart, { phone }), 'too_many_requests');
+    const q = await orders.quote({ items: cart.items, rentals: [{ id: 'c-rent', from: tomorrow(-2), to: tomorrow(1), qty: 1 }, { id: 'c-rent', from: tomorrow(1), to: tomorrow(2), qty: 2 }] });
+    assert.deepStrictEqual(q.rentals.map((l) => l.ok), [false, true]); assert.strictEqual(q.items[0].ok, true); assert.strictEqual(q.canOrder, false);
+    const over = await orders.quote({ items: [], rentals: [1, 2].map((n) => ({ id: 'c-rent', from: tomorrow(n), to: tomorrow(4), qty: n })) });
+    assert.ok(over.rentals.every((l) => l.reason === 'no_availability'), 'two lines of one product share its units');
   });
 
   await test('the full flow over HTTP: quote, order, verify', async () => {
@@ -928,18 +1001,38 @@ async function http(method, url, raw, headers = {}) {
     await addProduct('rent-of', { sale: false, stock: null, rent: { perDay: 500, deposit: 5000, units: 3 } });
     const body = () => rentBody(1, 4, 1, { productId: 'rent-of', code: 'stay' });
     const q = await rental.quoteRental(body());
-    assert.deepStrictEqual([q.rentPaise, q.discountPaise, q.depositPaise, q.totalPaise], [200000, 40000, 500000, 660000]);
-    const r = await rental.createRental(body(), nextIp());
-    assert.strictEqual(r.totalPaise, q.totalPaise);
-    const [row] = await db.query(`SELECT * FROM medico_rental_requests WHERE id = $1`, [r.requestId]);
+    assert.deepStrictEqual([q.rentPaise, q.depositPaise], [200000, 500000]);
+    const r = await createRental(body(), nextIp());
+    const { row } = r;
+    assert.strictEqual(r.quote.totalPaise, 660000);
+    assert.strictEqual((await orders.getOrder(r.order.orderId, r.order.token)).order.totalPaise, 660000);
     assert.deepStrictEqual([row.rent_paise, row.discount_paise, row.deposit_paise, row.offer_label], [200000, 40000, 500000, 'Rent offer (STAY)']);
     const count = async () => (await db.query(`SELECT count(*)::int AS n FROM medico_rental_requests`))[0].n;
     const before = await count();
-    const err = await rejectsWith(rental.createRental({ ...body(), expectedTotalPaise: q.totalPaise }, nextIp()), 'price_changed');
+    const err = await rejectsWith(createRental({ ...body(), expectedTotalPaise: 660000 }, nextIp()), 'price_changed');
     assert.strictEqual(err.extra.quote.totalPaise, 700000); assert.strictEqual(await count(), before, 'nothing saved at a price the customer did not see');
-    const next = await rental.createRental({ ...body(), expectedTotalPaise: 700000 }, nextIp());
-    assert.strictEqual(next.discountPaise, 0); assert.match(next.codeError, /used up/);
+    const next = await createRental({ ...body(), expectedTotalPaise: 700000 }, nextIp());
+    assert.strictEqual(next.row.discount_paise, 0); assert.match(next.quote.codeError, /used up/);
     assert.match((await orders.quote({ items: cart, code: 'STAY' })).codeError, /rentals only/);
+    await db.query(`UPDATE medico_rental_requests SET status = 'cancelled' WHERE id = $1`, [r.requestId]);
+    assert.strictEqual((await createRental(body(), nextIp())).row.discount_paise, 40000, 'a cancelled rental gives the use back');
+  });
+
+  await test('offer on a mixed cart: one use, shared over what it covers, order and rentals add up', async () => {
+    const both = { items: cart, rentals: [{ id: 'rent-of', from: tomorrow(20), to: tomorrow(23), qty: 1 }] }; // 1666.65 + 2000 rent
+    const run = async (applies_to, discount) => {
+      await noOffers(); const { id } = await offer({ name: 'Mix', code: `MIX${applies_to}`, value: 10, applies_to, usage_limit: 1 });
+      const o = await confirmOrder(both, { code: `MIX${applies_to}` });
+      assert.strictEqual(o.q.discountPaise, discount, applies_to);
+      const row = await orderRow(o.orderId);
+      const [r] = await db.query(`SELECT * FROM medico_rental_requests WHERE order_id = $1`, [o.orderId]);
+      assert.strictEqual(row.discount_paise + r.discount_paise, discount);
+      assert.strictEqual(row.total_paise + r.rent_paise - r.discount_paise + r.deposit_paise, o.q.totalPaise);
+      assert.strictEqual((await orders.getOrder(o.orderId, o.token)).order.totalPaise, o.q.totalPaise);
+      assert.strictEqual((await offers.listOffers()).offers.find((x) => String(x.id) === String(id)).uses, 1);
+      assert.match((await orders.quote({ ...both, code: `MIX${applies_to}` })).codeError, /used up/);
+    };
+    await run('both', 36667); await run('sale', 16667); await run('rental', 20000);
   });
 
   await test('strip: shows a live offer that can be used, in its real terms, and nothing else', async () => {
@@ -950,13 +1043,13 @@ async function http(method, url, raw, headers = {}) {
     await offer({ name: 'Winter offer', code: 'WINTER', min_spend: 5000, max_discount: 2000, show_strip: true, ends_on: '2099-12-31' });
     const s = await offers.stripOffer();
     assert.strictEqual(s.text, '10% off products over ₹5,000, up to ₹2,000 with code WINTER, until 31 Dec');
-    assert.strictEqual(s.href, '/shop.html');
+    assert.strictEqual(s.href, '/shop');
     await saveSettings({ shop_open: false });
     try { assert.strictEqual(await offers.stripOffer(), null, 'no product offer while the shop is closed'); } finally { await saveSettings({ shop_open: true }); }
     await noOffers(); await offer({ name: 'Both', applies_to: 'both', show_strip: true });
     assert.match((await offers.stripOffer()).text, /^10% off products and rentals/);
     await saveSettings({ shop_open: false });
-    try { const c = await offers.stripOffer(); assert.match(c.text, /^10% off rentals/); assert.strictEqual(c.href, '/rental.html'); } finally { await saveSettings({ shop_open: true }); }
+    try { const c = await offers.stripOffer(); assert.strictEqual(c, null, 'rentals are ordered through the cart too'); } finally { await saveSettings({ shop_open: true }); }
     const r = await http('GET', '/api/shop/offers', '');
     assert.strictEqual(r.json.offer.name, 'Both');
     await noOffers();

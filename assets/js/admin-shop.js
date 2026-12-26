@@ -15,8 +15,8 @@
   const rupees = (v) => (v === null || v === undefined || v === '' ? '' : rs(Math.round(Number(v) * 100)));
   const day = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '');
   const dayOnly = (s) => (s ? new Date(`${s}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
-  const ORDER_LABEL = { pending_payment: 'Waiting for payment', paid: 'Paid', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled', expired: 'Expired', refund_due: 'Refund due', refunded: 'Refunded' };
-  const ORDER_TONE = { paid: 'badge-blue', packed: 'badge-purple', shipped: 'badge-amber', delivered: 'badge-emerald', refund_due: 'badge-accent', refunded: 'badge-soft', cancelled: 'badge-ghost', expired: 'badge-ghost', pending_payment: 'badge-ghost' };
+  const ORDER_LABEL = { placed: 'To confirm', confirmed: 'Confirmed', pending_payment: 'Waiting for payment', paid: 'Paid', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled', expired: 'Expired', refund_due: 'Refund due', refunded: 'Refunded' };
+  const ORDER_TONE = { placed: 'badge-amber', confirmed: 'badge-blue', paid: 'badge-blue', packed: 'badge-purple', shipped: 'badge-amber', delivered: 'badge-emerald', refund_due: 'badge-accent', refunded: 'badge-soft', cancelled: 'badge-ghost', expired: 'badge-ghost', pending_payment: 'badge-ghost' };
   const RENT_LABEL = { requested: 'Requested', confirmed: 'Confirmed', out: 'Out with customer', returned: 'Returned', cancelled: 'Cancelled' };
   const RENT_TONE = { requested: 'badge-amber', confirmed: 'badge-blue', out: 'badge-purple', returned: 'badge-emerald', cancelled: 'badge-ghost' };
   const NEEDS = { no_price: 'No price', no_stock: 'No stock', missing_gst: 'No GST rate', missing_origin: 'No country of origin', reused_sku: 'Reused SKU', duplicate_name: 'Duplicate name' };
@@ -35,29 +35,35 @@
     orderRows(orders) {
       if (!orders.length) return empty('No orders match');
       return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Order</th><th>Buyer</th><th>Status</th><th class="num">Total</th><th>Placed</th><th>Invoice</th></tr></thead><tbody>${orders.map((o) => `
-        <tr class="is-link" data-id="${h(o.id)}"><td class="title-cell"><a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${h(o.item_count)} ${o.item_count === 1 ? 'item' : 'items'}</small></td>
-        <td data-label="Buyer">${h(o.buyer_name)}<small class="muted"> ${h(o.buyer_phone)}</small></td><td data-label="Status">${orderBadge(o.status)}</td><td class="num" data-label="Total">${h(rs(o.total_paise))}</td><td class="small" data-label="Placed">${h(day(o.created_at))}</td><td class="small" data-label="Invoice">${h(o.invoice_number || 'none')}</td></tr>`).join('')}</tbody></table></div>`;
+        <tr class="is-link" data-id="${h(o.id)}"><td class="title-cell"><a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${h(o.item_count)} ${o.item_count === 1 ? 'item' : 'items'}${o.rental_count ? `, ${h(o.rental_count)} ${o.rental_count === 1 ? 'rental' : 'rentals'}` : ''}</small></td>
+        <td data-label="Buyer">${h(o.buyer_name)}<small class="muted"> ${h(o.buyer_phone)}</small></td><td data-label="Status">${orderBadge(o.status)}</td><td class="num" data-label="Total">${o.price_open ? '<span class="muted">price needed</span>' : h(rs(o.total_paise))}${o.to_confirm && o.paid_at === null && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status) ? '<small class="muted">not paid yet</small>' : ''}</td><td class="small" data-label="Placed">${h(day(o.created_at))}</td><td class="small" data-label="Invoice">${h(o.invoice_number || 'none')}</td></tr>`).join('')}</tbody></table></div>`;
     },
     orderDetail(d) {
       const o = d.order;
+      const priceOpen = d.items.some((i) => i.unit_price_paise === null);
+      const collect = o.to_confirm && !o.paid_at && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status);
+      const canCancel = o.to_confirm ? ['placed', 'confirmed', 'paid', 'packed', 'shipped'].includes(o.status) : o.status === 'pending_payment';
       const addr = [o.address_line1, o.address_line2, `${o.city || ''} ${o.pincode || ''}`.trim(), o.state].filter(Boolean).map(h).join('<br>');
       return `
+      ${o.status === 'placed' ? `<section class="notice-banner is-accent"><div class="notice-banner-body"><strong>Call ${h(o.buyer_name)} on <a href="tel:${h(o.buyer_phone)}">${h(o.buyer_phone)}</a></strong><p>Agree the ${priceOpen ? 'price, ' : ''}delivery and how they pay. Nothing has been paid.</p></div><div class="notice-banner-actions"><button class="btn btn-primary" data-act="confirm">Confirm order</button></div></section>` : ''}
       <div class="card"><div class="card-head"><h2>${h(o.id)}</h2> ${orderBadge(o.status)}<span class="spacer"></span><span class="muted small">Placed ${h(day(o.created_at))}</span></div>
         <div class="card-body grid-2">
           <div><h3 class="label">Buyer</h3><p>${h(o.buyer_name)}<br>${h(o.buyer_phone)}${o.buyer_email ? `<br>${h(o.buyer_email)}` : ''}</p>${o.buyer_gstin ? `<p><strong>GSTIN</strong> ${h(o.buyer_gstin)}</p>` : '<p class="muted small">No GSTIN given</p>'}</div>
           <div><h3 class="label">Deliver to</h3><p>${addr}</p></div>
         </div></div>
       <div class="card" style="margin-top:14px"><div class="card-head"><h3>Items</h3></div><div class="card-body"><table class="table"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead><tbody>
-        ${d.items.map((i) => `<tr><td>${h(i.title)}<small class="muted"> ${h(i.sku || '')}${i.hsn ? ` · HSN ${h(i.hsn)}` : ''}${i.gst_rate !== null && i.gst_rate !== undefined ? ` · GST ${h(i.gst_rate)}%` : ''}</small></td><td class="num">${h(i.qty)}</td><td class="num">${h(rs(i.unit_price_paise * i.qty))}</td></tr>`).join('')}
-        ${o.discount_paise ? `<tr><td colspan="2" class="num">Discount: ${h(o.offer_label)}</td><td class="num">-${h(rs(o.discount_paise))}</td></tr>` : ''}<tr><td colspan="2" class="num">Delivery</td><td class="num">${h(rs(o.delivery_paise))}</td></tr><tr><td colspan="2" class="num"><strong>Total (GST included)</strong></td><td class="num"><strong>${h(rs(o.total_paise))}</strong></td></tr></tbody></table></div></div>
-      <div class="card" style="margin-top:14px"><div class="card-head"><h3>Payments and refunds</h3></div><div class="card-body">
-        ${d.payments.length ? `<ul class="list">${d.payments.map((p) => `<li><strong>${h(p.razorpay_payment_id)}</strong> ${h(rs(p.amount_paise))} · ${h(p.status)}${p.method ? ` · ${h(p.method)}` : ''}${p.refunded_paise ? ` · refunded ${h(rs(p.refunded_paise))}` : ''} ${p.dashboardUrl ? `<a href="${h(p.dashboardUrl)}" target="_blank" rel="noopener noreferrer">Open in Razorpay</a>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No payment yet.</p>'}
-        <p class="muted small">${h(d.refundNote)}</p></div></div>
+        ${d.items.map((i) => `<tr><td>${h(i.title)}<small class="muted"> ${h(i.sku || '')}${i.hsn ? ` · HSN ${h(i.hsn)}` : ''}${i.gst_rate !== null && i.gst_rate !== undefined ? ` · GST ${h(i.gst_rate)}%` : ''}</small></td><td class="num">${h(i.qty)}</td><td class="num">${i.unit_price_paise === null ? '<span class="muted">agree on the call</span>' : h(rs(i.unit_price_paise * i.qty))}</td></tr>`).join('')}
+        ${o.discount_paise ? `<tr><td colspan="2" class="num">Discount: ${h(o.offer_label)}</td><td class="num">-${h(rs(o.discount_paise))}</td></tr>` : ''}<tr><td colspan="2" class="num">Delivery</td><td class="num">${d.deliveryOpen ? '<span class="muted">agree on the call</span>' : h(rs(o.delivery_paise))}</td></tr><tr><td colspan="2" class="num"><strong>${priceOpen || d.deliveryOpen ? 'Total so far' : 'Total (GST included)'}</strong></td><td class="num"><strong>${h(rs(o.total_paise))}</strong></td></tr></tbody></table></div></div>
+      ${d.rentals && d.rentals.length ? `<div class="card" style="margin-top:14px"><div class="card-head"><h3>Rentals in this order</h3><span class="spacer"></span><a class="btn btn-sm" href="#rentals">Open rentals</a></div><div class="card-body"><ul class="list">${d.rentals.map((r) => `<li><strong>${h(r.title)}</strong> × ${h(r.qty)} <span class="muted small">${h(dayOnly(r.from_date))} to ${h(dayOnly(r.to_date))}</span> ${rentBadge(r.status)}</li>`).join('')}</ul><p class="muted small">Rent and deposit are kept with each rental, not in the total above.</p></div></div>` : ''}
+      <div class="card" style="margin-top:14px"><div class="card-head"><h3>${o.to_confirm ? 'Payment' : 'Payments and refunds'}</h3></div><div class="card-body">
+        ${o.to_confirm ? (o.paid_at ? `<p>Paid by ${h({ upi: 'UPI', bank: 'bank transfer' }[o.paid_via] || o.paid_via || '')} on ${h(day(o.paid_at))}</p>` : collect ? '<div class="toolbar-row"><select class="select toolbar-select-wrap" data-via aria-label="How the customer paid"><option value="">How did they pay?</option><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank transfer</option><option value="card">Card</option></select><button class="btn" data-act="pay">Record payment</button></div>' : '<p class="muted">Not paid online. Record the payment here once the order is confirmed.</p>') : ''}
+        ${d.payments.length ? `<ul class="list">${d.payments.map((p) => `<li><strong>${h(p.razorpay_payment_id)}</strong> ${h(rs(p.amount_paise))} · ${h(p.status)}${p.method ? ` · ${h(p.method)}` : ''}${p.refunded_paise ? ` · refunded ${h(rs(p.refunded_paise))}` : ''} ${p.dashboardUrl ? `<a href="${h(p.dashboardUrl)}" target="_blank" rel="noopener noreferrer">Open in Razorpay</a>` : ''}</li>`).join('')}</ul>` : o.to_confirm ? '' : '<p class="muted">No payment yet.</p>'}
+        ${d.refundNote ? `<p class="muted small">${h(d.refundNote)}</p>` : ''}</div></div>
       ${d.alerts && d.alerts.length ? `<div class="notice-banner is-accent" style="margin-top:14px"><div class="notice-banner-body"><strong>Needs action</strong><ul class="list">${d.alerts.map((a) => `<li>${h(a)}</li>`).join('')}</ul></div>${d.unackedAlerts ? '<div class="notice-banner-actions"><button class="btn" data-act="ack">I have dealt with this</button></div>' : ''}</div>` : ''}
       <div class="card" style="margin-top:14px"><div class="card-head"><h3>Dispatch</h3></div><div class="card-body">
         <p>${o.courier ? `Courier <strong>${h(o.courier)}</strong> · tracking <strong>${h(o.tracking_number)}</strong>` : '<span class="muted">Not shipped yet.</span>'}</p>
         <div class="toolbar-row">${o.nextStatus ? `<button class="btn btn-primary" data-act="next" data-to="${h(o.nextStatus)}">Mark as ${h(ORDER_LABEL[o.nextStatus].toLowerCase())}</button>` : ''}
-        ${o.status === 'pending_payment' ? '<button class="btn" data-act="cancel">Cancel this unpaid order</button>' : ''}</div></div></div>
+        ${canCancel ? '<button class="btn" data-act="cancel">Cancel order</button>' : ''}</div></div></div>
       <div class="card" style="margin-top:14px"><div class="card-head"><h3>Invoice and notes</h3></div><div class="card-body">
         <div class="field"><label for="inv">Invoice number</label><div class="toolbar-row"><input class="input" id="inv" data-inv maxlength="40" value="${h(o.invoice_number || '')}"><button class="btn" data-act="invoice">Save invoice number</button></div></div>
         <div class="field"><label for="note">Add an internal note</label><div class="toolbar-row"><input class="input" id="note" data-note maxlength="500"><button class="btn" data-act="note">Add note</button></div></div>
@@ -78,7 +84,7 @@
       const r = d.rental;
       const row = (k, v) => (v === null || v === undefined || v === '' ? '' : `<tr><th scope="row">${h(k)}</th><td>${h(v)}</td></tr>`);
       return `<table class="table"><tbody>${row('Equipment', r.product_title)}${row('Customer', `${r.buyer_name} ${r.buyer_phone}`)}${row('Dates', `${dayOnly(r.from_date)} to ${dayOnly(r.to_date)}`)}${row('Units', r.qty)}
-        ${row('Rent', rs(r.rent_paise))}${r.discount_paise ? row(`Discount: ${r.offer_label}`, `-${rs(r.discount_paise)}`) + row('Rent to collect', rs(r.rent_paise - r.discount_paise)) : ''}${row('Deposit', rs(r.deposit_paise))}${row('ID checked', r.id_type ? `${String(r.id_type).replace(/_/g, ' ')} ending ${r.id_last4}` : '')}
+        ${row('Order', r.order_id)}${row('Address', [r.address_line1, r.address_line2, `${r.city || ''} ${r.pincode || ''}`.trim()].filter(Boolean).join(', '))}${row('Rent', rs(r.rent_paise))}${r.discount_paise ? row(`Discount: ${r.offer_label}`, `-${rs(r.discount_paise)}`) + row('Rent to collect', rs(r.rent_paise - r.discount_paise)) : ''}${row('Deposit', r.deposit_paise === null ? 'Agree on the call' : rs(r.deposit_paise))}${row('ID checked', r.id_type ? `${String(r.id_type).replace(/_/g, ' ')} ending ${r.id_last4}` : '')}
         ${row('Condition at handover', r.handover_condition)}${row('Condition at return', r.return_condition)}${row('Returned on', r.returned_on ? dayOnly(r.returned_on) : '')}
         ${r.status === 'returned' ? `${row('Late fee', rs(r.late_fee_paise))}${row('Damage', rs(r.damage_paise))}${row('Deposit to give back', rs(r.depositToReturnPaise))}${r.extraDuePaise ? row('Extra owed by customer', rs(r.extraDuePaise)) : ''}` : ''}</tbody></table>`;
     },
@@ -115,7 +121,7 @@
         <td class="num" data-label="Price">${p.price ? h(rupees(p.price)) : '<span class="muted">none</span>'}${p.price_max && Number(p.price_max) > Number(p.price || 0) ? `<small class="muted">old range up to ${h(rupees(p.price_max))}</small>` : ''}</td>
         <td data-label="GST">${p.gst_rate === null ? '<span class="muted">none</span>' : `${h(Number(p.gst_rate))}%`}</td>
         <td class="num" data-label="Stock">${p.stock_qty === null ? '<span class="muted">not tracked</span>' : h(p.stock_qty)} <button class="btn btn-sm btn-ghost" data-stock aria-label="Change stock of ${h(p.title)}">Change</button></td>
-        <td data-label="Online">${p.sale_enabled ? badge('Selling', 'badge-emerald') : badge('Quote only', 'badge-ghost')} ${p.rental_enabled ? badge('Rent', 'badge-blue') : ''}</td>
+        <td data-label="Online">${p.buyable ? badge('Pay online', 'badge-emerald') : p.stock_qty === 0 ? badge('Sold out', 'badge-ghost') : badge('You confirm', 'badge-blue')} ${p.rental_enabled ? badge('Rent', 'badge-blue') : ''}</td>
         <td data-label="Check">${p.needs.map((n) => badge(NEEDS[n], 'badge-amber')).join(' ') || 'nothing'}</td><td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
     },
   };
@@ -165,7 +171,7 @@
       <div class="grid-2">${f('hsn', 'HSN code', p.hsn, '4 to 8 digits', 'text', 'inputmode="numeric"')}${f('country_of_origin', 'Country of origin', p.country_of_origin)}</div>
       ${f('importer', 'Manufacturer, packer or importer (name and address)', p.importer)}
       <label class="switch switch-row"><input type="checkbox" data-f="needs_prescription" ${p.needs_prescription ? 'checked' : ''}><span><strong>Needs a prescription</strong><small>Staff ask for one before dispatch.</small></span></label>
-      <label class="switch switch-row"><input type="checkbox" data-f="sale_enabled" ${p.sale_enabled ? 'checked' : ''}><span><strong>Sell online</strong><small data-why-sale></small></span></label>
+      <label class="switch switch-row"><input type="checkbox" data-f="sale_enabled" ${p.sale_enabled ? 'checked' : ''}><span><strong>Take payment online</strong><small data-why-sale></small></span></label>
       <label class="switch switch-row"><input type="checkbox" data-f="rental_enabled" ${p.rental_enabled ? 'checked' : ''}><span><strong>Rent online</strong><small data-why-rent></small></span></label>
       <div class="grid-3">${f('rent_per_day', 'Rent per day (Rs)', p.rent_per_day, '', 'number', 'min="0" step="0.01"')}${f('rental_deposit', 'Refundable deposit (Rs)', p.rental_deposit, '', 'number', 'min="0" step="0.01"')}${f('rental_units', 'Units to rent', p.rental_units, '', 'number', 'min="0" step="1"')}</div>
       <p class="muted small">Stock: ${p.stock_qty === null ? 'not tracked' : h(p.stock_qty)}. Change it with the Change button in the list or on the Stock page.</p>`,
@@ -281,6 +287,20 @@
         } else await run(b, post({ action: 'status', to }, `Marked as ${to}`)).catch(() => {});
         return;
       }
+      if (act === 'confirm') {
+        const open = d.items.filter((i) => i.unit_price_paise === null);
+        const m = modal({ title: `Confirm order ${d.order.id}`, body: `<p class="muted">Do this after the call. It takes counted items out of stock.</p>${open.map((i) => `<div class="field"><label for="p-${h(i.id)}">Price of one ${h(i.title)} (Rs, GST included)</label><input class="input" id="p-${h(i.id)}" data-price="${h(i.id)}" type="number" min="1" step="0.01" inputmode="decimal"></div>`).join('')}
+          <div class="field"><label for="c-del">Delivery charge (Rs)</label><input class="input" id="c-del" data-del type="number" min="0" step="0.01" inputmode="decimal" value="${d.deliveryOpen ? '' : h(d.order.delivery_paise / 100)}"><span class="hint">Type 0 for free delivery.</span></div>`,
+        foot: '<button class="btn" data-close>Not yet</button><button class="btn btn-primary" data-ok>Confirm order</button>' });
+        $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => {
+          if (val(m.el, '[data-del]') === '') throw new Error('Type the delivery charge you agreed. Use 0 for free delivery.');
+          await post({ action: 'confirm', delivery: val(m.el, '[data-del]'), prices: Object.fromEntries($$('[data-price]', m.el).map((x) => [x.dataset.price, x.value])) }, 'Order confirmed')();
+          m.close(true);
+        });
+        return;
+      }
+      if (act === 'pay') return run(b, post({ action: 'pay', via: val(el, '[data-via]') }, 'Payment recorded'));
+      if (act === 'cancel' && d.order.to_confirm) { if (await confirmBox('Cancel this order?', d.order.paid_at ? 'Counted items go back into stock and the order is marked refunded. Give the customer the money back yourself.' : 'Counted items go back into stock. Rentals in it that are not confirmed yet are cancelled too.', { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
       if (act === 'cancel') { if (await confirmBox('Cancel this unpaid order?', 'Razorpay is checked first. If a payment exists the order is marked paid instead.', { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
       if (act === 'invoice') return run(b, post({ action: 'invoice', invoiceNumber: val(el, '[data-inv]') }, 'Invoice number saved'));
       if (act === 'note') return run(b, post({ action: 'note', note: val(el, '[data-note]') }, 'Note added'));
@@ -298,7 +318,7 @@
       let all = [];
       const load = async () => {
         all = (await api('GET', 'shop-products')).data.products;
-        body.innerHTML = `<p class="page-lead">Everything here is on the Rental page of the website. "Online booking" items show the rent and take requests. "Ask to rent" items show no price, and customers send an enquiry.</p>${R.equipmentRows(all.filter((p) => Number(p.rent_per_day) > 0 && p.rental_units > 0 || p.rental_enabled))}`;
+        body.innerHTML = `<p class="page-lead">Everything here is on the Rental page of the website. "Online booking" items show the rent and go in the cart. "Ask to rent" items show no price, and customers send an enquiry.</p>${R.equipmentRows(all.filter((p) => Number(p.rent_per_day) > 0 && p.rental_units > 0 || p.rental_enabled))}`;
       };
       await load();
       body.addEventListener('click', (e) => {
@@ -339,9 +359,9 @@
     const listed = Number(p.rent_per_day) > 0 && p.rental_units > 0;
     const m = modal({ title: p.title, body: `
       <div class="field"><label for="e-r">Rent per day (Rs)</label><input class="input" id="e-r" data-rent type="number" min="0" step="0.01" inputmode="decimal" value="${h(p.rent_per_day ?? '')}"></div>
-      <div class="field"><label for="e-d">Refundable deposit (Rs)</label><input class="input" id="e-d" data-dep type="number" min="0" step="0.01" inputmode="decimal" value="${h(p.rental_deposit ?? '')}"><span class="hint">For one unit. Type 0 if you take no deposit.</span></div>
+      <div class="field"><label for="e-d">Refundable deposit (Rs)</label><input class="input" id="e-d" data-dep type="number" min="0" step="0.01" inputmode="decimal" value="${h(p.rental_deposit ?? '')}"><span class="hint">For one unit. Type 0 for none. Empty: customers are told you confirm it on the call.</span></div>
       <div class="field"><label for="e-u">Units you rent out</label><input class="input" id="e-u" data-units type="number" min="0" step="1" inputmode="numeric" value="${h(p.rental_units ?? '')}"><span class="hint">Kept apart from the stock you sell.</span></div>
-      <label class="switch switch-row"><input type="checkbox" data-on ${p.rental_enabled ? 'checked' : ''}><span><strong>Online booking</strong><small>On: customers see the rent and can send dates. Off: they see "Ask to rent" and no price.</small></span></label>`,
+      <label class="switch switch-row"><input type="checkbox" data-on ${p.rental_enabled ? 'checked' : ''}><span><strong>Online booking</strong><small>On: customers see the rent, pick dates and add it to the cart. Off: they see "Ask to rent" and no price.</small></span></label>`,
     foot: `${listed ? '<button class="btn" data-stop>Stop renting</button>' : '<button class="btn" data-close>Cancel</button>'}<button class="btn btn-primary" data-ok>Save</button>` });
     const save = (btn, fields, msg) => run(btn, async () => { await api('PUT', 'products', { id: p.id, ...fields }); m.close(true); toast(msg); }, done);
     $('[data-ok]', m.el).onclick = (e) => save(e.currentTarget, { rent_per_day: val(m.el, '[data-rent]'), rental_deposit: val(m.el, '[data-dep]'), rental_units: val(m.el, '[data-units]'), rental_enabled: $('[data-on]', m.el).checked }, 'Rental equipment saved');
@@ -357,6 +377,7 @@
     const r = d.rental;
     const idOptions = d.idTypes.map((t) => `<option value="${h(t)}">${h(t.replace(/_/g, ' '))}</option>`).join('');
     const forms = {
+      requested: r.deposit_paise === null ? '<div class="field"><label for="d-p">Refundable deposit you agreed (Rs)</label><input class="input" id="d-p" data-deposit type="number" min="0" step="0.01" inputmode="decimal"><span class="hint">For all units together. Type 0 for none.</span></div>' : '',
       confirmed: `<h3 class="label">Hand over to the customer</h3><div class="grid-2"><div class="field"><label for="h-t">ID checked in person</label><select class="select" id="h-t" data-idtype>${idOptions}</select></div>
         <div class="field"><label for="h-l">Last 4 characters only</label><input class="input" id="h-l" data-last4 maxlength="4" autocomplete="off"><span class="hint">Never type the full number. No photo of the ID is kept.</span></div></div>
         <div class="field"><label for="h-c">Condition at handover</label><textarea class="textarea" id="h-c" data-cond rows="2"></textarea></div>`,
@@ -370,6 +391,7 @@
       const b = e.target.closest('[data-do]'); if (!b) return;
       const action = b.dataset.do;
       const body = { id, action };
+      if (action === 'confirm' && r.deposit_paise === null) body.deposit = val(m.el, '[data-deposit]');
       if (action === 'handover') Object.assign(body, { idType: val(m.el, '[data-idtype]'), idLast4: val(m.el, '[data-last4]'), condition: val(m.el, '[data-cond]') });
       if (action === 'return') Object.assign(body, { condition: val(m.el, '[data-cond]'), returnedOn: val(m.el, '[data-on]') || undefined, lateFee: val(m.el, '[data-late]'), damage: val(m.el, '[data-damage]') });
       run(b, async () => { await api('POST', 'shop-rentals', body); m.close(true); toast('Rental updated'); }, done);
@@ -427,8 +449,8 @@
     const s = res.data;
     const f = (k, label, v, hint = '', type = 'text', extra = '') => `<div class="field"><label for="s-${k}">${h(label)}</label><input class="input" id="s-${k}" data-k="${k}" type="${type}" value="${h(v)}" ${extra}>${hint ? `<span class="hint">${h(hint)}</span>` : ''}</div>`;
     el.innerHTML = `<section class="card"><div class="card-body">
-      <label class="switch switch-row"><input type="checkbox" data-k="shop_open" ${s.shop_open ? 'checked' : ''}><span><strong>Shop is open</strong><small>When off, nobody can place an order. Rentals have their own switch on each item, under Rentals.</small></span></label>
-      <div class="grid-2">${f('shop_delivery_charge', 'Delivery charge (Rs)', s.shop_delivery_charge, '0 means free delivery.', 'number', 'min="0" step="0.01"')}${f('shop_free_delivery_above', 'Free delivery above (Rs)', s.shop_free_delivery_above, '0 means no threshold.', 'number', 'min="0" step="0.01"')}</div>
+      <label class="switch switch-row"><input type="checkbox" data-k="shop_open" ${s.shop_open ? 'checked' : ''}><span><strong>Shop is open</strong><small>When off, nobody can place an order or book a rental.</small></span></label>
+      <div class="grid-2">${f('shop_delivery_charge', 'Delivery charge (Rs)', s.shop_delivery_charge, '0 means free delivery. Empty: you say it when you confirm each order.', 'number', 'min="0" step="0.01"')}${f('shop_free_delivery_above', 'Free delivery above (Rs)', s.shop_free_delivery_above, '0 means no threshold.', 'number', 'min="0" step="0.01"')}</div>
       <div class="field"><label for="s-pins">PIN codes we deliver to</label><textarea class="textarea" id="s-pins" data-k="shop_pincodes" rows="3">${h((s.shop_pincodes || []).join(', '))}</textarea><span class="hint">6-digit PIN codes separated by commas or spaces. Leave empty to deliver to all of Jammu and Kashmir.</span></div>
       ${f('shop_default_gst', 'Usual GST rate %', s.shop_default_gst, 'Your prices already include GST. Saving copies this rate into every product that has none. To use another rate for one product, edit it in Shop prices.', 'text', 'inputmode="decimal" maxlength="5"')}
       ${f('shop_grievance_officer', 'Grievance officer (name and contact)', s.shop_grievance_officer)}${f('shop_device_reg_no', 'Medical device registration number', s.shop_device_reg_no)}

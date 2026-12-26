@@ -30,9 +30,19 @@ const via = (handler, params = {}) => (req, res) => {
 };
 
 // Pages (rendered so site-copy edits and article/product content are in the HTML)
-app.get(['/', '/index.html'], via(render, { page: 'index' }));
-for (const p of ['about', 'shop', 'rental', 'blog', 'terms']) app.get(`/${p}.html`, via(render, { page: p }));
-app.get('/privacy-policy.html', via(render, { page: 'privacy' }));
+// Old .html addresses move to the clean ones; the browser keeps anything after "#"
+const MOVED = { 'privacy-policy': '/privacy', 'admin-login': '/admin/login', 'admin-dashboard': '/admin', index: '/' };
+app.get(/^\/(index|about|shop|rental|blog|terms|cart|checkout|order|privacy-policy|admin-login|admin-dashboard)\.html$/, (req, res) => {
+  const name = req.params[0];
+  res.redirect(308, (MOVED[name] || `/${name}`) + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''));
+});
+app.get('/', via(render, { page: 'index' }));
+for (const p of ['about', 'shop', 'rental', 'blog', 'terms', 'privacy']) app.get(`/${p}`, via(render, { page: p }));
+for (const p of ['shop', 'rental']) app.get(`/${p}/:slug`, via(render, { page: p }));
+const file = (name) => (req, res) => res.sendFile(path.join(__dirname, name));
+app.get('/cart', file('cart.html'));
+app.get('/checkout', file('checkout.html'));
+app.get(['/order', '/order/:id'], file('order.html'));
 app.get('/blog-post.html', via(render, { page: 'post' }));
 app.get('/product.html', via(render, { page: 'product' }));
 app.get(['/blog/:slug', '/blog/:slug/'], via(render, { page: 'post' }));
@@ -59,7 +69,8 @@ app.all('/api/shop/:route', (req, res) => via(shopApi, { r: req.params.route })(
 app.all('/api/cron', via(cron));
 
 // Admin shell
-app.get(['/admin', '/admin/'], (req, res) => res.sendFile(path.join(__dirname, 'admin-login.html')));
+app.get('/admin', file('admin-dashboard.html'));
+app.get('/admin/login', file('admin-login.html'));
 
 // Static files (dotfiles such as .env are never served)
 // Only public folders and root-level pages; source, docs and tooling stay private

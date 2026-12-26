@@ -15,6 +15,29 @@ async function send(key, message) {
   if (!r.ok) throw new Error(`Resend answered ${r.status}`);
 }
 
+const day = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+/** Emails for an order to confirm by phone. No total is called final: a price, a deposit or the delivery may still be open. */
+function composePlaced(o, items, rentals, s) {
+  const list = [
+    ...items.map((i) => `${i.title} x ${i.qty}: ${i.unit_price_paise === null ? 'price to be confirmed' : rupees(i.unit_price_paise * i.qty)}`),
+    ...rentals.map((r) => `Rental: ${r.title} x ${r.qty}, ${day(r.from_date)} to ${day(r.to_date)}: ${rupees(r.rent_paise)}${r.deposit_paise === null ? ', deposit to be confirmed' : `, refundable deposit ${rupees(r.deposit_paise)}`}`),
+    ...(o.offer_label ? [`Offer: ${o.offer_label}`] : []),
+  ];
+  const out = [{
+    to: s.email, subject: `New order ${o.id} to confirm`,
+    text: ['Call the customer to confirm this order. Nothing has been paid.', '', ...list, '', 'The name, phone and address are in Admin > Orders or Admin > Rentals.'].join('\n'),
+  }];
+  if (o.buyer_email) {
+    out.push({
+      to: o.buyer_email, reply_to: s.email, subject: `We have your order ${o.id}`,
+      text: ['Thank you. We will call you to confirm the price, delivery and how to pay. Nothing has been charged.', '', `Order number: ${o.id}`, '', ...list, '',
+        `Questions? Call ${s.phone} and quote the order number.`, '', 'Medico Scientific Service Centre'].join('\n'),
+    });
+  }
+  return out;
+}
+
 /** Emails for a paid order: one to the shop, one to the buyer if they gave an address. Plain text, so nothing needs escaping. */
 function compose(o, items, s) {
   const bill = [
@@ -42,6 +65,22 @@ function compose(o, items, s) {
   return out;
 }
 
+async function orderPlaced(id) {
+  if (!configured()) return;
+  try {
+    const [[o], items, rentals, s] = await Promise.all([
+      query('SELECT * FROM medico_orders WHERE id = $1', [id]),
+      query('SELECT title, qty, unit_price_paise FROM medico_order_items WHERE order_id = $1 ORDER BY id', [id]),
+      query(`SELECT p.title, r.qty, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date, r.rent_paise, r.deposit_paise
+               FROM medico_rental_requests r JOIN medico_products p ON p.id = r.product_id WHERE r.order_id = $1 ORDER BY r.id`, [id]),
+      getSettings(),
+    ]);
+    await withTimeout(Promise.all(composePlaced(o, items, rentals, s).map((m, i) => send(`order-placed-${id}-${i}`, m))), 4000);
+  } catch (err) {
+    console.error('[shop mail] not sent for order', id, err.message);
+  }
+}
+
 async function orderPaid(id) {
   if (!configured()) return;
   try {
@@ -54,4 +93,4 @@ async function orderPaid(id) {
   }
 }
 
-module.exports = { orderPaid, compose };
+module.exports = { configured, send, orderPaid, orderPlaced, compose, composePlaced };

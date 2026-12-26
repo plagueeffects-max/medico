@@ -1,8 +1,11 @@
-// Medico order page. The link is /order.html#id=<order>&t=<token>. The token sits after "#" so it never
-// reaches a server log or a Referer header, and this page sends it only to /api/shop/order.
+// Medico order page. The private link is /order/<order>#t=<token>. The token sits after "#" so it never
+// reaches a server log or a Referer header, and this page sends it only to /api/shop/order. Once read, it is
+// kept in this browser and taken out of the address bar. Older links (/order#id=…&t=…) still work.
 // While a payment is still being confirmed the page checks again by itself and never asks to pay twice.
 (() => {
   const STATUS = {
+    placed: { pill: 'Order placed', tone: 'ok', text: 'We have your order. We will call you to confirm it.', sub: 'You have not paid anything. On the call we confirm the price, delivery and how to pay.' },
+    confirmed: { pill: 'Confirmed', tone: 'ok', text: 'Your order is confirmed.', sub: 'We are getting it ready. We will call you if we need anything.' },
     pending_payment: { pill: 'Awaiting payment', tone: 'warn' },
     paid: { pill: 'Paid', tone: 'ok', text: 'Payment received. Thank you.', sub: 'We have your order and will pack it soon. We will call you if we need anything.' },
     packed: { pill: 'Packed', tone: 'ok', text: 'Your order is packed.', sub: 'It will be handed to the courier shortly.' },
@@ -22,13 +25,15 @@
     const C = window.MedicoCart;
     const root = document.getElementById('order-page');
     if (!C || !root) return;
-    const { h, money, api, messageFor } = C;
+    const { h, api, messageFor } = C;
     const $ = (id) => document.getElementById(id);
 
     const hash = new URLSearchParams(location.hash.slice(1));
-    const id = (hash.get('id') || '').slice(0, 20);
-    const token = hash.get('t') || '';
+    const id = ((location.pathname.match(/^\/order\/([^/]+)/) || [])[1] || hash.get('id') || '').slice(0, 20);
+    const token = hash.get('t') || C.orders.token(id);
     const confirming = hash.get('c') === '1';
+    // Only when the browser really kept the token: without it a reload would lose the order
+    if (id && hash.get('t') && C.orders.keep(id, token)) history.replaceState(null, '', `/order/${encodeURIComponent(id)}`);
     let tries = 0;
     let timer = 0;
     let first = true;
@@ -54,9 +59,12 @@
       $('order-error').hidden = true;
       $('order-body').hidden = false;
       $('order-title').textContent = `Order ${o.id}`;
-      document.title = `Order ${o.id} | Medico Scientific Service Centre`;
+      document.title = `Order ${o.id} | Medico`;
 
-      const st = STATUS[o.status] || { pill: o.status, tone: 'ink', text: '', sub: '' };
+      // An order of rentals only has no parcel to follow: its rentals say where it stands
+      const rents = o.items.length ? [] : o.rentals.map((r) => r.status);
+      const status = o.status !== 'placed' || !rents.length || rents.includes('requested') ? o.status : rents.every((r) => r === 'cancelled') ? 'cancelled' : 'confirmed';
+      const st = STATUS[status] || { pill: status, tone: 'ink', text: '', sub: '' };
       const pill = $('order-pill');
       pill.className = `pill pill-${st.tone}`;
       pill.textContent = st.pill;
@@ -84,15 +92,8 @@
         state.append(h('button', { type: 'button', class: 'btn btn-outline btn-sm order-refresh', onclick: () => { tries = 0; load(); } }, 'Check again'));
       }
 
-      const list = $('order-items');
-      C.empty(list);
-      o.items.forEach((i) => list.append(h('li', {},
-        h('span', {}, `${i.title} × ${i.qty}`),
-        h('span', {}, money(i.unitPaise * i.qty)))));
-      $('order-subtotal').textContent = money(o.subtotalPaise);
-      C.paintDiscount($('order-discount'), o.discountPaise, o.offerLabel);
-      $('order-delivery').textContent = o.deliveryPaise ? money(o.deliveryPaise) : 'Free';
-      $('order-total').textContent = money(o.totalPaise);
+      C.paintLines($('order-items'), o);
+      C.paintSums($('order-rows'), o);
 
       const dl = $('order-details');
       C.empty(dl);
@@ -132,6 +133,10 @@
       }
     }
 
+    $('order-copy').addEventListener('click', async () => {
+      const link = location.origin + C.orders.link(id, token);
+      try { await navigator.clipboard.writeText(link); $('order-copy').textContent = 'Link copied'; } catch { window.prompt('Copy this link', link); }
+    });
     $('order-retry').addEventListener('click', () => { first = true; tries = 0; $('order-error').hidden = true; $('order-loading').hidden = false; load(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && tries && tries < MAX_TRIES) { clearTimeout(timer); load(); } });
     load();

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="/assets/css/admin.css?v=6">
+  <link rel="stylesheet" href="/assets/css/admin.css?v=12">
 </head>
 <body class="login-page">
   <main class="login">
@@ -55,7 +55,7 @@
   <script>
     (async () => {
       // Already signed in? Go straight to the dashboard.
-      try { const r = await fetch('/api/admin/me', { credentials: 'same-origin' }); if (r.ok) location.replace('/admin-dashboard.html'); } catch { /* offline */ }
+      try { const r = await fetch('/api/admin/me', { credentials: 'same-origin' }); if (r.ok) location.replace('/admin'); } catch { /* offline */ }
     })();
     const form = document.getElementById('login-form');
     const error = document.getElementById('error');
@@ -87,8 +87,9 @@
         if (res.status === 401) throw new Error('That email and password do not match. Please check them and try again.');
         if (res.status === 429) throw new Error('Too many attempts. Please wait 15 minutes and try again.');
         if (!res.ok || !json.ok) throw new Error(json.error && json.error.length < 160 && !/[{}<>]/.test(json.error) ? json.error : 'Sign-in did not work. Please try again.');
-        const next = new URLSearchParams(location.search).get('next');
-        location.replace(next && next.startsWith('/admin-dashboard.html') ? next : '/admin-dashboard.html');
+        let next = '';
+        try { next = sessionStorage.getItem('medico_admin_next') || ''; sessionStorage.removeItem('medico_admin_next'); } catch { /* private mode */ }
+        location.replace(`/admin${next.startsWith('#') ? next : ''}`);
       } catch (err) {
         error.textContent = err.message;
         form.password.select();

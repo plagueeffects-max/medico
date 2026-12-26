@@ -2,13 +2,14 @@
 // Money is integer paise. Neon transactions are not interactive, so every dependent step lives in SQL.
 const crypto = require('crypto');
 const { query, transaction, withTimeout } = require('./db');
-const { isBuyable, rupeesToPaise } = require('./shop');
+const { isBuyable, isOrderable, rupeesToPaise } = require('./shop');
 const { getSettings } = require('./settings');
 const razorpay = require('./shop-razorpay');
 const mail = require('./shop-mail');
 const offers = require('./offers');
+const { priceRentals, insertRental } = require('./shop-rental');
 const { str } = require('./text');
-const { MAX_QTY_PER_ITEM, cleanItems, validateBuyer, readConsent, validPincode, inJammuKashmir } = require('./shop-validate');
+const { MAX_QTY_PER_ITEM, cleanItems, cleanRentals, validateBuyer, readConsent, validPincode, inJammuKashmir } = require('./shop-validate');
 
 const HOLD_MINUTES = 30;
 const RECHECK_MS = 3000; // at most one Razorpay lookup per order in this time
@@ -17,13 +18,19 @@ const MAX_ORDER_PAISE = 500000 * 100; // Razorpay's default payment limit, Rs 5,
 const PENDING_PER_PHONE = 2;
 const PENDING_PER_IP = 4;
 const CREATED_PER_HOUR = 10;
+const MAX_CONFIRM_PAISE = 2000000000; // Rs 2 crore: the money columns hold about Rs 2.1 crore
+const PLACED_PER_PHONE = 3; // orders to confirm, per day
+const PLACED_PER_IP = 5;
 
 const fail = (status, code, message, extra) => Object.assign(new Error(message), { status, code, extra });
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const CROCK = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 /** Guest link token: derived from the order and the caller's key with a server secret, so a retried request gets the same link back and nobody can guess one. */
-const tokenFor = (orderId, key) => crypto.createHmac('sha256', process.env.SHOP_TOKEN_SECRET || process.env.RAZORPAY_KEY_SECRET || '')
-  .update(`order-token:${orderId}:${key}`).digest('base64url');
+const tokenFor = (orderId, key) => {
+  const secret = process.env.SHOP_TOKEN_SECRET || process.env.RAZORPAY_KEY_SECRET || process.env.ADMIN_SESSION_SECRET;
+  if (!secret) throw fail(503, 'shop_closed', 'The shop is not taking orders right now. Please call us.');
+  return crypto.createHmac('sha256', secret).update(`order-token:${orderId}:${key}`).digest('base64url');
+};
 const newOrderId = () => `MD${Array.from(crypto.randomBytes(8), (b) => CROCK[b % 32]).join('')}`;
 
 const rowsOf = async (text, params) => query(text, params);
@@ -46,9 +53,13 @@ function deliveryFor(subtotalPaise, settings) {
   return charge;
 }
 
-/** Price a cart from the database. The browser's prices are never read. */
-async function priceCart(items, pincode, settings, { held = new Map(), code, skipOrder } = {}) {
-  const rows = await loadProducts(items.map((i) => i.id));
+/**
+ * Price a cart from the database. The browser's prices are never read.
+ * mode 'online': every line can be paid for now (isBuyable), the delivery charge is decided and Razorpay is set up.
+ * mode 'confirm': the order is placed without payment and staff confirm it by phone.
+ */
+async function priceCart({ items, rentals }, pincode, settings, { held = new Map(), code, skipOrder } = {}) {
+  const [rows, rentLines] = await Promise.all([loadProducts(items.map((i) => i.id)), priceRentals(rentals)]);
   for (const r of rows) if (held.has(r.id) && r.stock_qty !== null) r.stock_qty += held.get(r.id);
   const byId = new Map(rows.map((r) => [r.id, r]));
   let subtotal = 0;
@@ -56,37 +67,50 @@ async function priceCart(items, pincode, settings, { held = new Map(), code, ski
     const row = byId.get(id);
     const line = { id, qty, title: row ? row.title : null, unitPaise: null, linePaise: null, ok: false, reason: null, row };
     if (!row || row.is_visible !== true) { line.reason = 'not_found'; return line; }
-    if (!isBuyable(row)) {
-      // Everything is confirmed except the stock: say so, rather than 'get a quote'
-      const soldOut = isBuyable({ ...row, stock_qty: 1 }) && Number(row.stock_qty) <= 0;
-      line.reason = soldOut ? 'out_of_stock' : 'quote_only';
-      if (soldOut) line.available = 0;
-      return line;
-    }
+    if (!isOrderable(row)) { line.reason = 'out_of_stock'; line.available = 0; return line; }
     if (qty > MAX_QTY_PER_ITEM) { line.reason = 'qty_limit'; line.maxQty = MAX_QTY_PER_ITEM; return line; }
-    if (qty > row.stock_qty) { line.reason = 'out_of_stock'; line.available = row.stock_qty; return line; }
+    if (row.stock_qty !== null && qty > row.stock_qty) { line.reason = 'out_of_stock'; line.available = row.stock_qty; return line; }
+    line.ok = true;
+    if (!(Number(row.price) > 0)) return line; // no price yet: staff give one when they confirm
     line.unitPaise = rupeesToPaise(row.price);
     line.linePaise = line.unitPaise * qty;
-    line.ok = true;
     subtotal += line.linePaise;
     return line;
   });
   // Free delivery is judged before the discount, so an offer never takes it away
   const delivery = deliveryFor(subtotal, settings);
-  const { offer, discountPaise, codeError } = await offers.pickOffer({ scope: 'sale', basePaise: subtotal, code, skipOrder });
-  const total = subtotal - discountPaise + delivery;
+  const rent = rentLines.reduce((n, l) => n + (l.rentPaise || 0), 0);
+  const deposit = rentLines.reduce((n, l) => n + (l.depositPaise || 0), 0);
+  const { offer, discountPaise, codeError } = await offers.pickOffer({ salePaise: subtotal, rentPaise: rent, code, skipOrder });
+  // Each line keeps its own share of the discount, so an order and its rentals always add up
+  const share = offers.shareOut(discountPaise, [
+    ...lines.map((l) => (offer && offer.applies_to !== 'rental' ? l.linePaise || 0 : 0)),
+    ...rentLines.map((l) => (offer && offer.applies_to !== 'sale' ? l.rentPaise || 0 : 0))]);
+  lines.forEach((l, i) => { l.discountPaise = share[i]; });
+  rentLines.forEach((l, i) => { l.discountPaise = share[lines.length + i]; });
+  const total = subtotal + rent - discountPaise + deposit + delivery;
   const pins = Array.isArray(settings.shop_pincodes) ? settings.shop_pincodes : [];
   const pincodeOk = pincode == null || pincode === '' ? null : validPincode(pincode) && inJammuKashmir(pincode) && (!pins.length || pins.includes(String(pincode)));
-  const allOk = lines.length > 0 && lines.every((l) => l.ok);
-  const overLimit = total > MAX_ORDER_PAISE;
+  const allOk = lines.length + rentLines.length > 0 && [...lines, ...rentLines].every((l) => l.ok);
+  const mode = razorpay.configured() && settings.shop_delivery_charge !== null && !rentLines.length && total <= MAX_ORDER_PAISE && lines.every((l) => isBuyable(l.row)) ? 'online' : 'confirm';
+  const overLimit = total > MAX_CONFIRM_PAISE;
+  // What staff still have to say on the call
+  const open = {
+    price: lines.some((l) => l.ok && l.unitPaise === null),
+    deposit: rentLines.some((l) => l.ok && l.depositPaise === null),
+    delivery: mode === 'confirm' && settings.shop_delivery_charge === null,
+  };
   return {
-    lines, offer, codeError, discountPaise, subtotalPaise: subtotal, deliveryPaise: delivery, totalPaise: total, pincodeOk, overLimit,
+    mode, open, lines, rentLines, rentPaise: rent, depositPaise: deposit, offer, codeError, discountPaise, subtotalPaise: subtotal, deliveryPaise: delivery, totalPaise: total, pincodeOk, overLimit,
     canOrder: allOk && !overLimit && settings.shop_open === true && pincodeOk !== false,
   };
 }
 
 const publicQuote = (q) => ({
+  mode: q.mode, open: q.open,
   items: q.lines.map(({ row, ...l }) => l),
+  rentals: q.rentLines.map(({ row, ...l }) => l),
+  rentPaise: q.rentPaise, depositPaise: q.depositPaise,
   subtotalPaise: q.subtotalPaise, discountPaise: q.discountPaise, deliveryPaise: q.deliveryPaise, totalPaise: q.totalPaise,
   offer: offers.publicOffer(q.offer), codeError: q.codeError,
   pincodeOk: q.pincodeOk, overLimit: q.overLimit, canOrder: q.canOrder,
@@ -107,13 +131,21 @@ async function heldByBuyer(o) {
   return new Map(rows.map((r) => [r.product_id, r.q]));
 }
 
+/** The products and rentals of a request, checked. Either may be empty, not both. */
+function readCart(body) {
+  const rentals = cleanRentals(body.rentals);
+  const none = rentals.data && rentals.data.length && Array.isArray(body.items) && !body.items.length;
+  const items = none ? { data: [] } : cleanItems(body.items);
+  if (rentals.error || items.error) throw fail(400, 'bad_items', rentals.error || items.error);
+  return { items: items.data, rentals: rentals.data };
+}
+
 async function quote(body) {
-  const { error, data: items } = cleanItems(body.items);
-  if (error) throw fail(400, 'bad_items', error);
+  const cart = readCart(body);
   await withTimeout(releaseExpired({ limit: 5 }), SWEEP_MS).catch(() => {});
   const settings = await getSettings();
   const own = await ownPendingOrder(body.replaces);
-  const q = await priceCart(items, body.pincode, settings, { held: await heldByBuyer(own), code: body.code, skipOrder: own ? own.id : '' });
+  const q = await priceCart(cart, body.pincode, settings, { held: await heldByBuyer(own), code: body.code, skipOrder: own ? own.id : '' });
   return { ...publicQuote(q), shopOpen: settings.shop_open === true };
 }
 
@@ -228,6 +260,13 @@ function reserveStatement(productId, qty, price, orderId) {
   ];
 }
 
+/** For an order to confirm: the product is still offered at the price the buyer saw (or still has none), and not sold out. */
+const stillThere = (l) => [
+  `SELECT (1 / count(*))::int AS ok FROM medico_products
+    WHERE id = $1 AND is_visible AND price IS NOT DISTINCT FROM $2::numeric AND (stock_qty IS NULL OR stock_qty >= $3)`,
+  [l.id, l.row.price === null ? null : String(l.row.price), l.qty],
+];
+
 async function createOrder(body, ipHash) {
   const key = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) throw fail(400, 'bad_key', 'A request key of 8 to 80 letters, numbers, - or _ is required.');
@@ -236,9 +275,9 @@ async function createOrder(body, ipHash) {
   const existing = await findByKey(key);
   if (existing) return replay(existing);
 
-  razorpay.config(); // fail early with payments_unavailable if keys are missing or the mode is wrong
-  const { error: ie, data: items } = cleanItems(body.items);
-  if (ie) throw fail(400, 'bad_items', ie);
+  const mode = body.mode === 'confirm' ? 'confirm' : 'online';
+  if (mode === 'online') razorpay.config(); // fail early with payments_unavailable if keys are missing or the mode is wrong
+  const cart = readCart(body);
   const { error: be, data: buyer } = validateBuyer(body.buyer, body.address, body.buyerGstin);
   if (be) throw fail(400, 'bad_buyer', be);
   const consent = readConsent(body.consent);
@@ -253,10 +292,12 @@ async function createOrder(body, ipHash) {
   await replaceOwnOrder(body.replaces);
   await enforceLimits(buyer.phone, ipHash);
 
-  const q = await priceCart(items, buyer.pincode, settings, { code: body.code });
-  const bad = q.lines.find((l) => !l.ok);
-  if (bad) throw fail(409, 'item_unavailable', 'One or more items cannot be bought online right now.', { quote: publicQuote(q) });
-  if (q.overLimit) throw fail(409, 'over_limit', 'Orders above Rs 5,00,000 need a quote. Please send an enquiry.', { quote: publicQuote(q) });
+  const q = await priceCart(cart, buyer.pincode, settings, { code: body.code });
+  const bad = [...q.lines, ...q.rentLines].find((l) => !l.ok);
+  if (bad) throw fail(409, 'item_unavailable', bad.message || 'One or more items cannot be ordered right now.', { quote: publicQuote(q) });
+  if (q.overLimit) throw fail(409, 'over_limit', 'This order is too large to place online. Please call us.', { quote: publicQuote(q) });
+  // The buyer agreed either to pay now or to be called first. Never switch that without showing them.
+  if (q.mode !== mode) throw fail(409, 'mode_changed', 'How this order is paid has changed. Please check it and try again.', { quote: publicQuote(q) });
   if (q.pincodeOk === false) throw fail(409, 'pincode_unserviceable', 'Sorry, we do not deliver to this PIN code. We deliver within Jammu and Kashmir only.');
   if (q.totalPaise !== expected) {
     throw fail(409, 'price_changed', 'The total has changed. Please check the new total.', { newTotalPaise: q.totalPaise, quote: publicQuote(q) });
@@ -264,31 +305,35 @@ async function createOrder(body, ipHash) {
 
   const id = newOrderId();
   const token = tokenFor(id, key);
-  const share = offers.shareOut(q.discountPaise, q.lines.map((l) => l.linePaise));
+  const goodsDiscount = q.lines.reduce((n, l) => n + l.discountPaise, 0);
+  const goodsTotal = q.subtotalPaise - goodsDiscount + q.deliveryPaise; // rent and deposits are kept on the rental rows
+  const label = offers.labelOf(q.offer);
   const stmts = [...offers.guard(q.offer), [
-    `INSERT INTO medico_orders (id, token_hash, status, buyer_name, buyer_phone, buyer_email, address_line1, address_line2,
+    `INSERT INTO medico_orders (id, token_hash, buyer_name, buyer_phone, buyer_email, address_line1, address_line2,
        city, state, pincode, buyer_gstin, subtotal_paise, delivery_paise, total_paise, idempotency_key, hold_expires_at,
-       consent_at, marketing_consent, notes, discount_paise, offer_id, offer_label)
-     VALUES ($1,$2,'pending_payment',$3,$4,NULLIF($5,''),$6,NULLIF($7,''),$8,$9,$10,NULLIF($11,''),$12,$13,$14,$15,
-       now() + ($16 || ' minutes')::interval, now(), $17, $18, $19, $20, $21)`,
+       consent_at, marketing_consent, notes, discount_paise, offer_id, offer_label, status, to_confirm)
+     VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7,''),$8,$9,$10,NULLIF($11,''),$12,$13,$14,$15,
+       CASE WHEN $22 THEN NULL ELSE now() + ($16 || ' minutes')::interval END, now(), $17, $18, $19, $20, $21, CASE WHEN $22 THEN 'placed' ELSE 'pending_payment' END, $22::boolean)`,
     [id, sha256(token), buyer.name, buyer.phone, buyer.email, buyer.line1, buyer.line2, buyer.city, buyer.state, buyer.pincode,
-      buyer.gstin, q.subtotalPaise, q.deliveryPaise, q.totalPaise, key, String(HOLD_MINUTES), consent.marketing, `ip=${ipHash}`,
-      q.discountPaise, q.offer ? q.offer.id : null, offers.labelOf(q.offer)],
+      buyer.gstin, q.subtotalPaise, q.deliveryPaise, goodsTotal, key, String(HOLD_MINUTES), consent.marketing, `ip=${ipHash}`,
+      goodsDiscount, q.offer ? q.offer.id : null, label, mode === 'confirm'],
   ]];
   // One guarded reservation per line; a miss rolls the whole transaction back.
-  for (const [i, l] of q.lines.entries()) {
-    stmts.push(reserveStatement(l.id, l.qty, String(l.row.price), id));
+  // An order to confirm takes no stock yet: only a confirmed one does.
+  for (const l of q.lines) {
+    stmts.push(mode === 'online' ? reserveStatement(l.id, l.qty, String(l.row.price), id) : stillThere(l));
     stmts.push([
       `INSERT INTO medico_order_items (order_id, product_id, title, sku, hsn, gst_rate, unit_price_paise, qty, discount_paise)
        SELECT $1, id, title, sku, hsn, gst_rate, $3, $4, $5 FROM medico_products WHERE id = $2`,
-      [id, l.id, l.unitPaise, l.qty, share[i]],
+      [id, l.id, l.unitPaise, l.qty, l.discountPaise],
     ]);
   }
+  for (const l of q.rentLines) stmts.push(insertRental(l, { orderId: id, buyer, discountPaise: l.discountPaise, offerLabel: l.discountPaise ? label : null }));
   try {
     await transaction(stmts);
   } catch (err) {
     if (isDivByZero(err)) {
-      const fresh = await priceCart(items, buyer.pincode, await getSettings(), { code: body.code });
+      const fresh = await priceCart(cart, buyer.pincode, await getSettings(), { code: body.code });
       // Everything can still be bought, so it was the offer that changed or ran out
       if (fresh.canOrder && fresh.totalPaise !== q.totalPaise) {
         throw fail(409, 'price_changed', 'The offer has changed. Please check the new total.', { newTotalPaise: fresh.totalPaise, quote: publicQuote(fresh) });
@@ -303,6 +348,10 @@ async function createOrder(body, ipHash) {
   }
 
   const [order] = await rowsOf(`SELECT * FROM medico_orders WHERE id = $1`, [id]);
+  if (mode === 'confirm') {
+    await mail.orderPlaced(id);
+    return { orderId: id, token, status: 'placed', amountPaise: q.totalPaise };
+  }
   try {
     return await orderReply(order, token);
   } catch (err) {
@@ -352,12 +401,17 @@ async function enforceLimits(phone, ip) {
     `SELECT
        count(*) FILTER (WHERE buyer_phone = $1 AND status = 'pending_payment' AND stock_released_at IS NULL)::int AS phone_open,
        count(*) FILTER (WHERE notes = $2 AND status = 'pending_payment' AND stock_released_at IS NULL)::int AS ip_open,
-       count(*) FILTER (WHERE buyer_phone = $1 OR notes = $2)::int AS recent
-     FROM medico_orders WHERE created_at > now() - interval '1 hour'`,
+       count(*) FILTER (WHERE (buyer_phone = $1 OR notes = $2) AND created_at > now() - interval '1 hour')::int AS recent,
+       count(*) FILTER (WHERE buyer_phone = $1 AND status = 'placed')::int AS phone_placed,
+       count(*) FILTER (WHERE notes = $2 AND status = 'placed')::int AS ip_placed
+     FROM medico_orders WHERE created_at > now() - interval '1 day' AND (buyer_phone = $1 OR notes = $2)`,
     [phone, `ip=${ip}`]
   );
   if (p.phone_open >= PENDING_PER_PHONE || p.ip_open >= PENDING_PER_IP || p.recent >= CREATED_PER_HOUR) {
     throw fail(429, 'too_many_orders', 'You have unpaid orders waiting. Please finish or wait for them to expire, or call us.');
+  }
+  if (p.phone_placed >= PLACED_PER_PHONE || p.ip_placed >= PLACED_PER_IP) {
+    throw fail(429, 'too_many_requests', 'You already have orders waiting for our call. Please wait for it, or call us.');
   }
 }
 
@@ -530,13 +584,21 @@ async function getOrder(id, token) {
   const given = sha256(String(token || ''));
   if (!o || !razorpay.safeEqual(o.token_hash, given)) throw fail(404, 'not_found', 'Order not found.');
   if (await withTimeout(settleIfPaid(o), SWEEP_MS * 2).catch(() => false)) [o] = await rowsOf(`SELECT * FROM medico_orders WHERE id = $1`, [o.id]);
-  const items = await rowsOf(
-    `SELECT product_id, title, sku, unit_price_paise, qty FROM medico_order_items WHERE order_id = $1 ORDER BY id`, [o.id]
-  );
+  const [items, rentals] = await Promise.all([
+    rowsOf(`SELECT product_id, title, sku, unit_price_paise, qty FROM medico_order_items WHERE order_id = $1 ORDER BY id`, [o.id]),
+    rowsOf(`SELECT r.product_id, p.title, r.status, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date, r.qty, r.rent_paise, r.deposit_paise, r.discount_paise
+              FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id WHERE r.order_id = $1 ORDER BY r.from_date, r.id`, [o.id]),
+  ]);
+  const { shop_delivery_charge: charge } = await getSettings();
+  const sum = (k) => rentals.reduce((n, r) => n + (r[k] || 0), 0);
   return {
     order: {
       id: o.id, status: o.status, createdAt: o.created_at, paidAt: o.paid_at, holdExpiresAt: o.status === 'pending_payment' ? o.hold_expires_at : null,
-      subtotalPaise: o.subtotal_paise, discountPaise: o.discount_paise, offerLabel: o.offer_label, deliveryPaise: o.delivery_paise, totalPaise: o.total_paise,
+      toConfirm: o.to_confirm, paidVia: o.paid_via,
+      subtotalPaise: o.subtotal_paise, rentPaise: sum('rent_paise'), depositPaise: sum('deposit_paise'), discountPaise: o.discount_paise + sum('discount_paise'), offerLabel: o.offer_label,
+      deliveryPaise: o.delivery_paise, totalPaise: o.total_paise + sum('rent_paise') + sum('deposit_paise') - sum('discount_paise'),
+      open: { price: items.some((i) => i.unit_price_paise === null), deposit: rentals.some((r) => r.deposit_paise === null), delivery: o.status === 'placed' && charge === null },
+      rentals: rentals.map((r) => ({ productId: r.product_id, title: r.title, status: r.status, from: r.from_date, to: r.to_date, qty: r.qty, rentPaise: r.rent_paise, depositPaise: r.deposit_paise })),
       buyerName: o.buyer_name, city: o.city, state: o.state, pincode: o.pincode,
       courier: o.courier, trackingNumber: o.tracking_number, invoiceNumber: o.invoice_number,
       items: items.map((i) => ({ productId: i.product_id, title: i.title, sku: i.sku, unitPaise: i.unit_price_paise, qty: i.qty })),

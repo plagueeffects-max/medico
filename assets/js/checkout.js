@@ -1,5 +1,6 @@
-// Medico checkout: one page, contact + address + consent, then Razorpay.
-// The server prices everything. This page sends ids, quantities and the total the customer saw.
+// Medico checkout: one page, contact + address + consent. The server says how the order ends (quote.mode):
+// 'online' opens Razorpay; 'confirm' places it unpaid and staff call to confirm.
+// The server prices everything. This page sends ids, quantities, dates and the total the customer saw.
 // Server and customer text is set with textContent only. Nothing personal is ever logged.
 (() => {
   const RAZORPAY_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
@@ -12,8 +13,7 @@
     if (!C || !form) return;
     const { h, money, api, messageFor } = C;
     const $ = (id) => document.getElementById(id);
-    const items = C.items();
-    if (!items.length) { $('co-empty').hidden = false; return; }
+    if (!C.items().length) { $('co-empty').hidden = false; return; }
     form.hidden = false;
 
     const payBtn = $('co-pay');
@@ -64,7 +64,7 @@
       if (!/^[1-9]\d{5}$/.test(val('pincode'))) fail('pincode', 'Enter a valid 6-digit PIN code.');
       const gstin = val('gstin').toUpperCase();
       if (gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) fail('gstin', 'This GSTIN is not in a valid format. Leave it empty if you do not need a GST invoice.');
-      if (!input('consent').checked) fail('consent', 'Tick the box to agree before you pay.');
+      if (!input('consent').checked) fail('consent', 'Tick the box to agree first.');
       if (quote && quote.pincodeOk === false && !bad.includes('pincode')) fail('pincode', NOT_SERVED);
       if (bad.length) {
         input(bad[0]).focus();
@@ -96,7 +96,7 @@
       statusEl.textContent = '';
       if (focus) alertEl.focus();
     }
-    const cartLink = (label = 'Update your cart') => h('a', { class: 'btn btn-outline btn-sm', href: '/cart.html' }, label);
+    const cartLink = (label = 'Update your cart') => h('a', { class: 'btn btn-outline btn-sm', href: '/cart' }, label);
     const callLink = () => h('a', { class: 'btn btn-outline btn-sm', href: document.querySelector('a[href^="tel:"]').getAttribute('href') }, 'Call us');
 
     /* ---------- Summary ---------- */
@@ -104,23 +104,19 @@
       const name = l.title || 'An item';
       if (l.reason === 'out_of_stock') return l.available > 0 ? `${name}: only ${l.available} left.` : `${name}: sold out.`;
       if (l.reason === 'qty_limit') return `${name}: online orders are limited to ${l.maxQty} of one item.`;
-      return `${name}: cannot be bought online.`;
+      return l.message ? `${name}: ${l.message}` : `${name}: no longer listed.`;
     }
 
+    const byPhone = () => Boolean(quote && quote.mode === 'confirm');
+    const pressName = () => (byPhone() ? 'Place order' : quote && quote.canOrder ? `Pay ${money(quote.totalPaise)}` : 'Pay');
+
     function renderSummary() {
-      const lines = $('co-lines');
-      C.empty(lines);
-      if (quote) {
-        quote.items.forEach((l) => lines.append(h('li', {},
-          h('span', {}, `${l.title || 'Item'} × ${l.qty}`),
-          h('span', {}, l.linePaise != null ? money(l.linePaise) : ''))));
-      }
-      $('co-subtotal').textContent = quote ? money(quote.subtotalPaise) : '…';
-      C.paintDiscount($('co-discount'), quote ? quote.discountPaise : 0, quote && quote.offer ? quote.offer.name : '');
+      if (quote) C.paintLines($('co-lines'), quote);
+      C.paintSums($('co-rows'), quote);
       $('co-code-note').textContent = quote ? quote.codeError || '' : '';
-      $('co-delivery').textContent = quote ? (quote.deliveryPaise ? money(quote.deliveryPaise) : 'Free') : '…';
-      $('co-total').textContent = quote ? money(quote.totalPaise) : '…';
-      payBtn.textContent = quote && quote.canOrder ? `Pay ${money(quote.totalPaise)}` : 'Pay';
+      payBtn.textContent = pressName();
+      $('co-how').textContent = byPhone() ? 'You pay nothing now. We call you to confirm the order, delivery and how to pay.' : '';
+      $('co-razorpay').hidden = byPhone();
       if (quote) shownTotal = quote.totalPaise;
       refreshPay();
     }
@@ -132,12 +128,12 @@
     /** After a quote: say why the order cannot go ahead, if it cannot. Returns true when it can. */
     function explainQuote(q, focus = false) {
       if (!q.shopOpen) { showAlert('The shop is not taking orders right now. Please call us or send an enquiry.', [callLink()], focus); return false; }
-      const bad = q.items.filter((l) => !l.ok);
+      const bad = [...q.items, ...q.rentals].filter((l) => !l.ok);
       if (bad.length) {
         showAlert(`${bad.map(problemText).join(' ')} Update your cart to continue.`, [cartLink()], focus);
         return false;
       }
-      if (q.overLimit) { showAlert('Orders above ₹5,00,000 need a quote. Please send an enquiry and we will help.', [h('button', { type: 'button', class: 'btn btn-outline btn-sm', 'data-open-enquiry': '', 'data-mode': 'quote' }, 'Get a quote')], focus); return false; }
+      if (q.overLimit) { showAlert(messageFor({ data: { code: 'over_limit' } }), [callLink()], focus); return false; }
       if (q.pincodeOk === false) { setError('pincode', NOT_SERVED); showAlert(`${NOT_SERVED} You can still call us.`, [callLink()], focus); return false; }
       return true;
     }
@@ -145,7 +141,7 @@
     async function refreshQuote({ announce = false } = {}) {
       const mine = ++qSeq;
       const pin = /^[1-9]\d{5}$/.test(val('pincode')) ? val('pincode') : undefined;
-      const res = await C.quote(items, pin);
+      const res = await C.quote(pin);
       if (mine !== qSeq) return null;
       if (!res.ok) {
         if (announce) showAlert(messageFor(res), [h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: () => refreshQuote({ announce: true }) }, 'Try again')], false);
@@ -172,7 +168,8 @@
     };
     function buildBody(total) {
       return {
-        items,
+        ...C.body(),
+        mode: quote.mode,
         code: C.code.get(),
         buyer: { name: val('name'), phone: val('phone'), email: val('email') },
         address: { line1: val('line1'), line2: val('line2'), city: val('city'), pincode: val('pincode') },
@@ -204,7 +201,7 @@
       if (!explainQuote(fresh, true)) { setBusy(false); return; }
       if (before !== null && fresh.totalPaise !== before) {
         setBusy(false);
-        showAlert(`The total has changed from ${money(before)} to ${money(fresh.totalPaise)}. Check it, then press Pay ${money(fresh.totalPaise)} to continue.`);
+        showAlert(`The total has changed from ${money(before)} to ${money(fresh.totalPaise)}. Check it, then press ${pressName()} to continue.`);
         return;
       }
 
@@ -212,13 +209,20 @@
       const print = JSON.stringify(body);
       if (print !== lastPrint || !key) { key = uuid(); lastPrint = print; }
 
-      setBusy(true, 'Preparing your payment…');
+      setBusy(true, byPhone() ? 'Placing your order…' : 'Preparing your payment…');
       const res = await api('order', { method: 'POST', body: { ...body, idempotencyKey: key, ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } });
       if (!res.ok) { setBusy(false); return orderError(res); }
 
       const d = res.data;
+      const done = () => { C.clear(); openOrder.set(null); location.assign(orderLink(d)); };
+      if (body.mode === 'confirm') {
+        // Tell the shop at once. A failed alert never fails the order: it is in the admin either way.
+        if (!d.replay && window.medicoOrderAlert) window.medicoOrderAlert(d.orderId);
+        done();
+        return;
+      }
       if (d.replay && d.status && d.status !== 'pending_payment') {
-        if (PAID.includes(d.status)) { C.clear(); openOrder.set(null); location.assign(orderLink(d)); return; }
+        if (PAID.includes(d.status)) { done(); return; }
         key = null; lastPrint = '';
         setBusy(false);
         showAlert('The earlier attempt for this order has expired. Press Pay to start a fresh one.');
@@ -236,12 +240,16 @@
           const now = Number(d.newTotalPaise);
           quote = { ...quote, ...(d.quote || {}), totalPaise: now };
           renderSummary();
-          return showAlert(`The total has changed${old != null ? ` from ${money(old)}` : ''} to ${money(now)}. Check it, then press Pay ${money(now)} to continue.`);
+          return showAlert(`The total has changed${old != null ? ` from ${money(old)}` : ''} to ${money(now)}. Check it, then press ${pressName()} to continue.`);
         }
+        case 'mode_changed':
+          quote = { ...quote, ...(d.quote || {}) };
+          renderSummary();
+          return showAlert(byPhone() ? 'This order cannot be paid online right now. You can still place it: we call you to confirm and you pay nothing now.' : `You can now pay for this order online. Press ${pressName()} to continue.`);
         case 'item_unavailable':
         case 'stock_changed': {
           if (d.quote) { quote = { ...quote, ...d.quote, shopOpen: true }; renderSummary(); }
-          const bad = (d.quote && d.quote.items || []).filter((l) => !l.ok);
+          const bad = (d.quote ? [...d.quote.items, ...d.quote.rentals] : []).filter((l) => !l.ok);
           return showAlert(`${bad.length ? bad.map(problemText).join(' ') : 'Something in your cart changed.'} Update your cart to continue.`, [cartLink()]);
         }
         case 'pincode_unserviceable':
@@ -249,7 +257,7 @@
           input('pincode').focus();
           return showAlert(messageFor(res), [callLink()], false);
         case 'consent_required':
-          setError('consent', 'Tick the box to agree before you pay.');
+          setError('consent', 'Tick the box to agree first.');
           return input('consent').focus();
         case 'bad_buyer': {
           const f = fieldFromMessage(d.message);
@@ -263,7 +271,6 @@
           return showAlert(d.message, [prev ? h('a', { class: 'btn btn-outline btn-sm', href: orderLink(prev, '&c=1') }, 'Check order status') : callLink()]);
         }
         case 'over_limit':
-          return showAlert(messageFor(res), [h('button', { type: 'button', class: 'btn btn-outline btn-sm', 'data-open-enquiry': '', 'data-mode': 'quote' }, 'Get a quote')]);
         case 'shop_closed':
         case 'too_many_orders':
         case 'payments_unavailable':
@@ -274,7 +281,7 @@
     }
 
     /* ---------- Razorpay ---------- */
-    const orderLink = (d, extra = '') => `/order.html#id=${encodeURIComponent(d.orderId)}&t=${encodeURIComponent(d.token)}${extra}`;
+    const orderLink = (d, extra) => C.orders.link(d.orderId, d.token, extra);
 
     function loadRazorpay() {
       if (window.Razorpay) return Promise.resolve(true);

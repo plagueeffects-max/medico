@@ -20,6 +20,6 @@ async function pingIndexNow(paths) {
   }
 }
 
-const postPaths = (slug) => [`/blog/${slug}`, '/blog.html', '/sitemap.xml'];
+const postPaths = (slug) => [`/blog/${slug}`, '/blog', '/sitemap.xml'];
 
 module.exports = { pingIndexNow, postPaths };

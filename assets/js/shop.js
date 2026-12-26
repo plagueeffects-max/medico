@@ -4,12 +4,15 @@
   const products = await ProductsDB.load();
   const params = new URLSearchParams(window.location.search);
   const state = {
-    category: params.get('category') || 'All',
+    category: ProductsDB.getCategories().find((c) => c === params.get('category') || `/shop/${ProductsDB.categorySlug(c)}` === window.location.pathname) || 'All',
     search: (params.get('q') || '').trim().toLowerCase(),
     availability: [],
     brands: [],
     sort: 'featured',
   };
+  // The address says the category and nothing else; a search stays in the search box
+  const cleanAddress = () => window.history.replaceState(null, '', state.category === 'All' ? '/shop' : `/shop/${ProductsDB.categorySlug(state.category)}`);
+  cleanAddress();
   let saved = new Set();
   try { saved = new Set(JSON.parse(localStorage.getItem('medico_favs') || '[]')); } catch { /* private mode */ }
 
@@ -36,6 +39,7 @@
   }
   function renderChecks(listId, name, key) {
     const counts = countBy(key);
+    $(listId).closest('.filter-block').hidden = counts.size < 2; // one choice filters nothing
     $(listId).innerHTML = [...counts.keys()].sort().map((v) => `
       <li><label class="check-row"><input type="checkbox" name="${name}" value="${esc(v)}"><span>${esc(v)}</span><span class="count">${counts.get(v)}</span></label></li>`).join('');
   }
@@ -44,6 +48,7 @@
     const btn = e.target.closest('.category-btn');
     if (!btn) return;
     state.category = btn.dataset.cat;
+    cleanAddress();
     renderCategories();
     apply();
   });
@@ -60,6 +65,7 @@
   $('sort-select').addEventListener('change', (e) => { state.sort = e.target.value; apply(); });
   $('reset-filters').addEventListener('click', () => {
     Object.assign(state, { category: 'All', search: '', availability: [], brands: [], sort: 'featured' });
+    cleanAddress();
     searchInput.value = '';
     $('sort-select').value = 'featured';
     document.querySelectorAll('.check-row input').forEach((cb) => { cb.checked = false; });
@@ -103,13 +109,14 @@
     return list;
   }
 
-  /** Buy, rent or look. The server decides (p.buyable, p.rentable); everything else just opens the product. */
+  /** Price and Add to cart. The server decides (p.orderable, p.rentable); everything else just opens the product. */
   function foot(p) {
-    if (p.buyable && window.MedicoCart) {
-      return `<button type="button" class="btn btn-dark btn-sm card-act" data-add="${esc(p.id)}" aria-label="Add ${esc(p.title)} to cart">Add to cart</button>`;
+    if (p.orderable && window.MedicoCart) {
+      const price = Number(p.price) > 0 ? `<span class="item-price">₹${Number(p.price).toLocaleString('en-IN')}</span>` : '<span class="item-price is-open">Price on request</span>';
+      return `${price}<button type="button" class="btn btn-dark btn-sm card-act" data-add="${esc(p.id)}" aria-label="Add ${esc(p.title)} to cart">Add to cart</button>`;
     }
     if (p.rentable) {
-      return `<a class="btn btn-outline btn-sm card-act" href="/rental.html?product=${encodeURIComponent(p.id)}" aria-label="Request rental of ${esc(p.title)}">Request rental</a>`;
+      return `<a class="btn btn-outline btn-sm card-act" href="/rental/${encodeURIComponent(p.id)}" aria-label="Rent ${esc(p.title)}">Rent it</a>`;
     }
     return `<span class="item-link">View details${icon('i-arrow')}</span>`;
   }
@@ -130,7 +137,7 @@
           <img src="${esc(p.mainImage || '/images/products/oxygen.webp')}" alt="" loading="lazy">
         </a>
         <div class="item-body">
-          <p class="item-meta">${p.brand ? `<span>${esc(p.brand)}</span>` : ''}<span class="item-stock${onRequest ? ' is-request' : ''}">${icon(onRequest ? 'i-clock' : 'i-check')}${onRequest ? esc(p.stock) : 'In stock'}</span></p>
+          <p class="item-meta">${p.brand ? `<span>${esc(p.brand)}</span>` : ''}${onRequest ? '' : `<span class="item-stock">${icon('i-check')}In stock</span>`}</p>
           <h3><a href="${href}">${esc(p.title)}</a></h3>
           <p>${esc(p.description)}</p>
           <div class="item-foot">${foot(p, href)}</div>
@@ -165,8 +172,7 @@
     }
     grid.innerHTML = list.map(card).join('');
     if (firstRender) {
-      firstRender = false;
-      window.siteMotion.reveal(grid);
+      firstRender = false; // no entrance motion: 70 products must be there to look at at once
     } else {
       grid.querySelectorAll('.item-card').forEach((el) => el.classList.add('is-entering'));
       window.siteMotion.refresh();

@@ -110,6 +110,7 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
   await setup();
   await db.query(`DELETE FROM medico_products`);
   await db.query(`UPDATE medico_admin_settings SET value = 'true'::jsonb WHERE key = 'shop_open'`);
+  await db.query(`INSERT INTO medico_admin_settings (key, value) VALUES ('shop_delivery_charge', '0'::jsonb) ON CONFLICT (key) DO UPDATE SET value = '0'::jsonb`);
   await db.query(`INSERT INTO medico_admin_settings (key, value) VALUES ('shop_open', 'true'::jsonb) ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb`);
 
   // ---------------- security ----------------
@@ -173,7 +174,7 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
 
   await test('rental switch has the same rule', async () => {
     await prod('p-rent', { price: null, stock: null, gst: null, origin: null });
-    await rejected(call('PUT', 'products', { id: 'p-rent', rental_enabled: true }), 400, /rent per day.*deposit.*rental unit/);
+    await rejected(call('PUT', 'products', { id: 'p-rent', rental_enabled: true }), 400, /rent per day.*rental unit/);
     await okData(call('PUT', 'products', { id: 'p-rent', rent_per_day: 250, rental_deposit: 0, rental_units: 2 }));
     await okData(call('PUT', 'products', { id: 'p-rent', rental_enabled: true }));
     assert.strictEqual(isRentable({ ...(await row('p-rent')), is_visible: true }), true);
@@ -387,6 +388,49 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'refunded' }), 400);
   });
 
+  await test('order to confirm: staff set the open price and delivery, stock is taken once, payment recorded, cancel gives stock back', async () => {
+    await prod('cf-a', { price: null, stock: 5, gst: null, origin: null }); await prod('cf-b', { price: 200, stock: null, gst: null, origin: null });
+    await db.query(`UPDATE medico_products SET rental_enabled = TRUE, rent_per_day = 100, rental_units = 1 WHERE id = 'cf-b'`);
+    let n = 0;
+    const mk = async (extra = {}) => {
+      const cart = { items: [{ id: 'cf-a', qty: 2 }, { id: 'cf-b', qty: 1 }], ...extra };
+      const q = await orders.quote(cart);
+      n += 1;
+      return (await orders.createOrder({ ...cart, mode: 'confirm', buyer: { name: 'Confirm Me', phone: `94190${70000 + n}` }, address: { line1: '12 Test Road', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190001' }, consent: true, expectedTotalPaise: q.totalPaise, idempotencyKey: `cf-key-000${n}` }, `cf-${n}`)).orderId;
+    };
+    const stock = async () => (await row('cf-a')).stock_qty;
+    const act = (id, b) => call('POST', 'shop-orders', { id, ...b });
+    const day = (d) => new Date(Date.now() + (5.5 * 3600 + d * 86400) * 1000).toISOString().slice(0, 10);
+    const id = await mk({ rentals: [{ id: 'cf-b', from: day(1), to: day(3), qty: 1 }] });
+    const d = await okData(call('GET', `shop-orders?id=${id}`));
+    const open = d.items.find((i) => i.unit_price_paise === null);
+    assert.ok(open && d.rentals.length === 1);
+    for (const [bad, why] of [[{ action: 'pay', via: 'cash' }, 409], [{ action: 'status', to: 'packed' }, 409], [{ action: 'confirm', delivery: 0 }, 400], [{ action: 'confirm', delivery: 0, prices: { [open.id]: 0 } }, 400]]) await rejected(act(id, bad), why);
+    assert.strictEqual(await stock(), 5);
+    const both = await Promise.all([1, 2].map(() => act(id, { action: 'confirm', delivery: 50, prices: { [open.id]: '1000' } })));
+    assert.deepStrictEqual(both.map((r) => r.status).sort(), [200, 409], 'two staff at once: one confirms');
+    assert.strictEqual(await stock(), 3);
+    const [o] = await db.query(`SELECT * FROM medico_orders WHERE id = $1`, [id]);
+    assert.deepStrictEqual([o.status, o.subtotal_paise, o.delivery_paise, o.total_paise, o.paid_at], ['confirmed', 220000, 5000, 225000, null]);
+    await okData(act(id, { action: 'status', to: 'packed' }));
+    await rejected(act(id, { action: 'pay', via: 'magic' }), 400);
+    await okData(act(id, { action: 'pay', via: 'upi' })); await rejected(act(id, { action: 'pay', via: 'upi' }), 409);
+    const paid = (await okData(call('GET', `shop-orders?id=${id}`))).order; assert.deepStrictEqual([paid.status, paid.paid_via], ['packed', 'upi']);
+    const [rent] = await db.query(`SELECT id FROM medico_rental_requests WHERE order_id = $1`, [id]);
+    assert.strictEqual((await okData(call('GET', `shop-rentals?id=${rent.id}`))).rental.city, 'Srinagar');
+    await rejected(call('POST', 'shop-rentals', { id: rent.id, action: 'confirm' }), 400, /deposit/);
+    await okData(call('POST', 'shop-rentals', { id: rent.id, action: 'confirm', deposit: 500 }));
+    await okData(act(id, { action: 'cancel' })); await rejected(act(id, { action: 'cancel' }), 409);
+    assert.strictEqual(await stock(), 5, 'stock is back');
+    assert.deepStrictEqual((await db.query(`SELECT status FROM medico_orders WHERE id = $1`, [id])).map((r) => r.status), ['refunded'], 'it was paid, so it is refunded');
+    assert.strictEqual((await db.query(`SELECT status, deposit_paise FROM medico_rental_requests WHERE id = $1`, [rent.id]))[0].status, 'confirmed', 'a confirmed rental is not dropped silently');
+    const two = await mk(); const [x] = (await okData(call('GET', `shop-orders?id=${two}`))).items.filter((i) => i.unit_price_paise === null);
+    await db.query(`UPDATE medico_products SET stock_qty = 1 WHERE id = 'cf-a'`);
+    await rejected(act(two, { action: 'confirm', delivery: 0, prices: { [x.id]: 10 } }), 409, /stock/); assert.strictEqual(await stock(), 1);
+    const kept = await db.query(`SELECT unit_price_paise FROM medico_order_items WHERE id = $1`, [x.id]); assert.strictEqual(kept[0].unit_price_paise, null, 'nothing half saved');
+    await okData(act(two, { action: 'cancel' })); assert.strictEqual(await stock(), 1, 'an unconfirmed order took nothing');
+  });
+
   await test('the internal ip= line is never shown and never removed', async () => {
     const o = await paidOrder('o-1');
     const before = (await db.query(`SELECT notes FROM medico_orders WHERE id = $1`, [o.id]))[0].notes;
@@ -549,6 +593,8 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     await rejected(call('PUT', 'shop-settings', { shop_delivery_charge: -1 }), 400, /negative/);
     await rejected(call('PUT', 'shop-settings', { shop_free_delivery_above: '-0.01' }), 400, /negative/);
     await rejected(call('PUT', 'shop-settings', { shop_delivery_charge: 'free' }), 400);
+    assert.strictEqual((await okData(call('PUT', 'shop-settings', { shop_delivery_charge: '' }))).shop_delivery_charge, null, 'empty means decided on the call');
+    await okData(call('PUT', 'shop-settings', { shop_delivery_charge: 99.5 }));
     await rejected(call('PUT', 'shop-settings', { shop_pincodes: ['190001', '12345', '0123456', 'abcdef'] }), 400, /12345/);
     await rejected(call('PUT', 'shop-settings', { shop_open: 'yes' }), 400);
     assert.strictEqual((await okData(call('GET', 'shop-settings'))).shop_delivery_charge, 99.5);

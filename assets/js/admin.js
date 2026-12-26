@@ -116,7 +116,8 @@
       throw new Error('Could not reach the website. Check your internet connection and try again.');
     }
     if (res.status === 401 && !path.startsWith('login')) {
-      location.replace(`/admin-login.html?next=${encodeURIComponent(location.pathname + location.hash)}`);
+      try { sessionStorage.setItem('medico_admin_next', location.hash); } catch { /* private mode: the overview opens instead */ }
+      location.replace('/admin/login');
       throw new Error('Please sign in again.');
     }
     const type = res.headers.get('content-type') || '';
@@ -297,7 +298,7 @@
     try { localStorage.setItem('medico_admin_collapsed', on ? '1' : '0'); } catch { /* private mode */ }
   };
   $('#side').addEventListener('click', (e) => { if (e.target.closest('a[href^="#"]:not(#collapse):not(#logout)')) closeMenu(); });
-  $('#logout').onclick = async (e) => { e.preventDefault(); await api('POST', 'logout', {}).catch(() => {}); location.replace('/admin-login.html'); };
+  $('#logout').onclick = async (e) => { e.preventDefault(); await api('POST', 'logout', {}).catch(() => {}); location.replace('/admin/login'); };
 
   /* ---------------- Command palette ---------------- */
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -858,7 +859,7 @@
           const b = e.target.closest('[data-cmd]'); if (!b) return;
           box.focus();
           if (b.dataset.cmd === 'bold') document.execCommand('bold');
-          else { const url = prompt('Link address (for example https://… or /shop.html). Leave empty to remove the link.'); if (url !== null) document.execCommand(url ? 'createLink' : 'unlink', false, url); }
+          else { const url = prompt('Link address (for example https://… or /shop). Leave empty to remove the link.'); if (url !== null) document.execCommand(url ? 'createLink' : 'unlink', false, url); }
         });
       }
       setTimeout(() => box.focus(), 50);

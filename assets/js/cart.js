@@ -1,10 +1,12 @@
 // Medico cart: the shared shop helpers (window.MedicoCart) and the cart page.
-// The cart holds product ids and quantities only. Prices always come from POST /api/shop/quote.
+// The cart holds product ids, quantities and rental dates only. Prices always come from POST /api/shop/quote.
 // Everything shown from the server or the customer is set with textContent, never innerHTML.
 (() => {
   const KEY = 'medico_cart_v1';
   const MAX_QTY = 10; // same cap as api/_lib/shop-validate.js
   const MAX_LINES = 20;
+  const MAX_RENT = 5; // units of one rental, as in api/_lib/shop-rental.js
+  const LATER = 'We confirm on the call';
 
   /* ---------- Small helpers shared by cart, checkout, order and rental ---------- */
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -69,9 +71,9 @@
       case 'offline': return 'No internet connection. Check your connection and try again.';
       case 'shop_closed': return 'The shop is not taking orders right now. Please call us or send an enquiry.';
       case 'too_many_orders': return 'You have unpaid orders waiting. Please finish them or wait for them to expire, or call us.';
-      case 'too_many_requests': return 'You already have booking requests waiting. Please wait for our call, or contact us.';
+      case 'too_many_requests': return 'You already have orders waiting for our call. Please wait for it, or contact us.';
       case 'pincode_unserviceable': return 'Sorry, this area is not deliverable. We deliver within Jammu and Kashmir only.';
-      case 'over_limit': return 'Orders above ₹5,00,000 need a quote. Please send an enquiry and we will help.';
+      case 'over_limit': return 'This order is too large to place online. Please call us.';
       case 'payments_unavailable': return 'Payments are not available right now. Please try again shortly, or call us.';
       case 'server_error': return 'Something went wrong on our side. Please try again in a moment.';
       default: return d.message || 'Something went wrong. Please try again.';
@@ -83,15 +85,21 @@
   let persisted = true;
   const listeners = new Set();
 
+  const isDay = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+  /** A rental line is the product plus its dates, so the same bed can be rented twice and bought once. */
+  const keyOf = (l) => (l.from ? `${l.id}|${l.from}|${l.to}` : l.id);
+  const maxOf = (l) => (l.from ? MAX_RENT : MAX_QTY);
   const clean = (raw) => {
     if (!Array.isArray(raw)) return [];
     const seen = new Map();
     for (const it of raw) {
       const id = it && typeof it.id === 'string' ? it.id.slice(0, 100) : '';
-      const qty = Math.min(MAX_QTY, Math.floor(Number(it && it.qty)));
-      if (id && qty >= 1) seen.set(id, Math.min(MAX_QTY, (seen.get(id) || 0) + qty));
+      const rental = Boolean(it && isDay(it.from) && isDay(it.to));
+      const line = rental ? { id, from: it.from, to: it.to } : { id };
+      const qty = Math.floor(Number(it && it.qty)) + (seen.has(keyOf(line)) ? seen.get(keyOf(line)).qty : 0);
+      if (id && qty >= 1) seen.set(keyOf(line), { ...line, qty: Math.min(maxOf(line), qty) });
     }
-    return [...seen].slice(0, MAX_LINES).map(([id, qty]) => ({ id, qty }));
+    return [...seen.values()].slice(0, MAX_LINES);
   };
   const read = () => {
     try { return clean(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch { persisted = false; return memory; }
@@ -119,9 +127,8 @@
     };
   };
   const code = keep('medico_code');
-  const rentCode = keep('medico_rent_code');
 
-  /** The "Discount code" field, for the cart and the rental form. Returns show(quote). */
+  /** The "Discount code" field. Returns show(quote). */
   function codeBox(root, store, refresh) {
     const input = h('input', { id: `${root.id}-input`, type: 'text', maxlength: 20, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', 'aria-describedby': `${root.id}-note` });
     input.value = store.get();
@@ -141,36 +148,76 @@
       note.classList.toggle('is-error', !on && Boolean(q.codeError));
     };
   }
-  /** The discount line of a price summary. Hidden when there is none. */
-  const paintDiscount = (row, paise, label) => {
-    row.hidden = !paise;
-    row.querySelector('dt').textContent = label ? `Discount: ${label}` : 'Discount';
-    row.querySelector('dd').textContent = paise ? `−${money(paise)}` : '';
+  const day = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const span = (l) => (l.from === l.to ? `Rent on ${day(l.from)}` : `Rent ${day(l.from)} to ${day(l.to)}`);
+
+  /** The totals of a cart or an order. What staff still have to say is never shown as zero or free. */
+  function paintSums(dl, q) {
+    clear(dl);
+    const row = (label, value, cls) => dl.append(h('div', { class: cls }, h('dt', {}, label), h('dd', {}, value)));
+    if (!q) { row('Total', '…', 'sum-total'); return; }
+    const open = q.open || {};
+    const part = (paise, isOpen) => (isOpen ? (paise ? `${money(paise)} plus items to confirm` : LATER) : money(paise));
+    if (q.items.length) row('Products', part(q.subtotalPaise, open.price));
+    if (q.rentals.length) {
+      row('Rent', money(q.rentPaise));
+      row('Refundable deposit', part(q.depositPaise, open.deposit));
+    }
+    const label = q.offer ? q.offer.name : q.offerLabel;
+    if (q.discountPaise) row(label ? `Discount: ${label}` : 'Discount', `−${money(q.discountPaise)}`, 'sum-discount');
+    row('Delivery', open.delivery ? LATER : q.deliveryPaise ? money(q.deliveryPaise) : 'Free');
+    const isOpen = open.price || open.deposit || open.delivery;
+    row(isOpen ? 'Total so far' : 'Total', isOpen && !q.totalPaise ? LATER : money(q.totalPaise), 'sum-total');
+  }
+  /** The short list of what is in an order, for the checkout and the order page. */
+  function paintLines(ul, q) {
+    clear(ul).append(
+      ...q.items.map((l) => h('li', {}, h('span', {}, `${l.title || 'Item'} ×\u00a0${l.qty}`), h('span', {}, l.unitPaise == null ? 'Price on the call' : money(l.unitPaise * l.qty)))),
+      ...q.rentals.map((l) => h('li', {}, h('span', {}, `${l.title || 'Item'} ×\u00a0${l.qty}`, h('small', {}, span(l), l.status === 'cancelled' ? ', cancelled' : '')), h('span', {}, l.rentPaise == null ? '' : money(l.rentPaise)))));
+  }
+
+  // Links of orders placed in this browser, so an order page opens again without its private link
+  const ORDERS = 'medico_orders';
+  const orders = {
+    all() { try { const o = JSON.parse(localStorage.getItem(ORDERS)); return o && typeof o === 'object' ? o : {}; } catch { return {}; } },
+    token(id) { return String(this.all()[id] || ''); },
+    keep(id, token) {
+      const rest = Object.entries(this.all()).filter(([k]) => k !== id).slice(-19);
+      try { localStorage.setItem(ORDERS, JSON.stringify(Object.fromEntries([...rest, [id, token]]))); return true; } catch { return false; }
+    },
+    // The token sits after "#", so it never reaches a server log or a Referer header
+    link: (id, token, extra = '') => `/order/${encodeURIComponent(id)}#t=${encodeURIComponent(token)}${extra}`,
   };
 
   const Cart = {
-    openOrder, code, rentCode, codeBox, paintDiscount,
+    openOrder, orders, code, codeBox, paintSums, paintLines, keyOf,
     items: read,
     count: () => read().reduce((n, i) => n + i.qty, 0),
     get persisted() { return persisted; },
-    add(id, qty = 1) {
+    /** dates: { from, to } makes it a rental. */
+    add(id, qty = 1, dates = {}) {
       const items = read();
-      const line = items.find((i) => i.id === id);
+      const max = maxOf(dates);
+      const line = items.find((i) => keyOf(i) === keyOf({ id, ...dates }));
       if (!line && items.length >= MAX_LINES) return { ok: false, reason: 'lines' };
       const before = line ? line.qty : 0;
-      const next = Math.min(MAX_QTY, before + qty);
-      if (line) line.qty = next; else items.push({ id, qty: next });
+      const next = Math.min(max, before + qty);
+      if (line) line.qty = next; else items.push({ id, ...dates, qty: next });
       write(items);
-      return { ok: true, qty: next, capped: before + qty > MAX_QTY };
+      return { ok: true, qty: next, capped: before + qty > max };
     },
-    setQty(id, qty) {
-      const q = Math.min(MAX_QTY, Math.floor(Number(qty)));
-      write(read().map((i) => (i.id === id ? { id, qty: q } : i)).filter((i) => i.qty >= 1));
+    setQty(key, qty) {
+      write(read().map((i) => (keyOf(i) === key ? { ...i, qty: Math.min(maxOf(i), Math.floor(Number(qty))) } : i)).filter((i) => i.qty >= 1));
     },
-    remove: (id) => write(read().filter((i) => i.id !== id)),
+    remove: (key) => write(read().filter((i) => keyOf(i) !== key)),
+    /** The cart in the shape the server reads. */
+    body() {
+      const all = read();
+      return { items: all.filter((l) => !l.from), rentals: all.filter((l) => l.from) };
+    },
     clear() { write([]); code.set(''); },
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    quote: (items, pincode) => api('quote', { method: 'POST', body: { items, ...(pincode ? { pincode } : {}), ...(code.get() ? { code: code.get() } : {}), ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } }),
+    quote: (pincode) => api('quote', { method: 'POST', body: { ...Cart.body(), ...(pincode ? { pincode } : {}), ...(code.get() ? { code: code.get() } : {}), ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } }),
     MAX_QTY, h, icon, money, api, messageFor,
   };
   Cart.empty = clear; // Cart.clear() empties the cart; Cart.empty(node) empties a DOM node
@@ -217,59 +264,65 @@
         case 'out_of_stock':
           return l.available > 0
             ? { text: `Only ${l.available} in stock.`, fix: { label: `Set to ${l.available}`, qty: l.available } }
-            : { text: 'Sold out right now.', ask: true };
+            : { text: 'Sold out right now. Remove it to continue, or call us.' };
         case 'qty_limit':
-          return { text: `Online orders are limited to ${l.maxQty || MAX_QTY} of one item.`, fix: { label: `Set to ${l.maxQty || MAX_QTY}`, qty: l.maxQty || MAX_QTY }, ask: true };
-        default:
-          return { text: 'This item cannot be bought online. Remove it, or ask us for a quote.', ask: true };
+          return { text: `Online orders are limited to ${l.maxQty || MAX_QTY} of one item.`, fix: { label: `Set to ${l.maxQty || MAX_QTY}`, qty: l.maxQty || MAX_QTY } };
+        case 'not_found':
+          return { text: 'This item is no longer listed. Remove it to continue.' };
+        default: // a rental: the server says which day is full, or that the dates have passed
+          return { text: l.message || 'This item cannot be ordered right now.', dates: true };
       }
     }
 
     function renderLine(l, title) {
-      const qty = (Cart.items().find((i) => i.id === l.id) || { qty: l.qty }).qty;
+      const key = keyOf(l);
+      const max = maxOf(l);
+      const qty = (Cart.items().find((i) => keyOf(i) === key) || { qty: l.qty }).qty;
       const name = l.title || title || l.id;
       const problem = lineProblem(l);
-      const href = `/product/${encodeURIComponent(l.id)}`;
+      const href = `/${l.from ? 'rental' : 'product'}/${encodeURIComponent(l.id)}`;
+      const amount = l.from ? l.rentPaise : l.linePaise;
       const img = images.get(l.id);
       const input = h('input', {
-        type: 'number', inputmode: 'numeric', min: 1, max: MAX_QTY, value: qty, class: 'qty-input',
+        type: 'number', inputmode: 'numeric', min: 1, max, value: qty, class: 'qty-input',
         'aria-label': `Quantity of ${name}`, autocomplete: 'off',
         "data-act": "qty",
-        onchange: (e) => { Cart.setQty(l.id, e.target.value || 1); renderFromCart(); requote(); },
+        onchange: (e) => { Cart.setQty(key, e.target.value || 1); renderFromCart(); requote(); },
       });
-      const step = (d) => () => { Cart.setQty(l.id, Math.max(1, Math.min(MAX_QTY, qty + d))); renderFromCart(); requote(); };
-      return h('li', { class: `cart-line${problem ? ' has-issue' : ''}`, 'data-id': l.id },
+      const step = (d) => () => { Cart.setQty(key, Math.max(1, Math.min(max, qty + d))); renderFromCart(); requote(); };
+      return h('li', { class: `cart-line${problem ? ' has-issue' : ''}`, 'data-id': key },
         h('a', { class: 'cart-thumb', href, tabindex: -1, 'aria-hidden': 'true' }, img ? h('img', { src: img, alt: '', loading: 'lazy' }) : null),
         h('div', { class: 'cart-info' },
           h('a', { class: 'cart-title', href }, name),
+          l.from ? h('p', { class: 'cart-unit' }, span(l), l.days ? `, ${l.days} ${l.days === 1 ? 'day' : 'days'}` : '') : null,
+          l.from && l.ok && l.days ? h('p', { class: 'cart-unit' }, l.depositPaise == null ? 'Refundable deposit: we confirm it on the call' : `Refundable deposit ${money(l.depositPaise)}`) : null,
           l.unitPaise != null ? h('p', { class: 'cart-unit' }, `${money(l.unitPaise)} each, including GST`) : null,
+          !l.from && l.ok && l.unitPaise === null ? h('p', { class: 'cart-unit' }, 'We confirm the price on the call') : null,
           problem ? h('p', { class: 'cart-issue', role: 'alert' }, problem.text) : null,
-          problem && (problem.fix || problem.ask)
+          problem && (problem.fix || problem.dates)
             ? h('p', { class: 'cart-issue-actions' },
-              problem.fix ? h('button', { type: 'button', class: 'link-btn', 'data-act': 'fix', onclick: () => { Cart.setQty(l.id, problem.fix.qty); renderFromCart(); requote(); } }, problem.fix.label) : null,
-              problem.ask ? h('button', { type: 'button', class: 'link-btn', 'data-open-enquiry': '', 'data-mode': 'quote', 'data-product': name }, 'Get a quote') : null)
+              problem.fix ? h('button', { type: 'button', class: 'link-btn', 'data-act': 'fix', onclick: () => { Cart.setQty(key, problem.fix.qty); renderFromCart(); requote(); } }, problem.fix.label) : null,
+              problem.dates ? h('a', { class: 'link-btn', href }, 'Choose other dates') : null)
             : null),
         h('div', { class: 'qty', role: 'group', 'aria-label': `Quantity for ${name}` },
           h('button', { type: 'button', class: 'qty-btn', 'data-act': 'minus', 'aria-label': `One fewer ${name}`, disabled: qty <= 1, onclick: step(-1) }, icon('i-minus')),
           input,
-          h('button', { type: 'button', class: 'qty-btn', 'data-act': 'plus', 'aria-label': `One more ${name}`, disabled: qty >= MAX_QTY, onclick: step(1) }, icon('i-plus'))),
-        h('p', { class: 'cart-line-total' }, l.linePaise != null ? money(l.linePaise) : ''),
-        h('button', { type: 'button', class: 'cart-remove', 'data-act': 'remove', 'aria-label': `Remove ${name} from the cart`, onclick: () => { Cart.remove(l.id); say(`${name} removed from the cart.`); renderFromCart(); requote(); } }, 'Remove'));
+          h('button', { type: 'button', class: 'qty-btn', 'data-act': 'plus', 'aria-label': `One more ${name}`, disabled: qty >= max, onclick: step(1) }, icon('i-plus'))),
+        h('p', { class: 'cart-line-total' }, amount != null ? money(amount) : ''),
+        h('button', { type: 'button', class: 'cart-remove', 'data-act': 'remove', 'aria-label': `Remove ${name} from the cart`, onclick: () => { Cart.remove(key); say(`${name} removed from the cart.`); renderFromCart(); requote(); } }, 'Remove'));
     }
 
     function renderSummary(q) {
-      $('sum-subtotal').textContent = q ? money(q.subtotalPaise) : '…';
-      paintDiscount($('sum-discount'), q ? q.discountPaise : 0, q && q.offer ? q.offer.name : '');
+      paintSums($('sum-rows'), q);
       showCode(q);
-      $('sum-delivery').textContent = q ? (q.deliveryPaise ? money(q.deliveryPaise) : 'Free') : '…';
-      $('sum-total').textContent = q ? money(q.totalPaise) : '…';
+      $('sum-note').textContent = q && q.mode === 'confirm' ? 'You pay nothing now. We call you to confirm the order and how to pay.' : 'Prices include GST. You see this same total again before you pay.';
       let note = '';
       let can = false;
       if (q) {
         can = q.canOrder;
         if (!q.shopOpen) note = 'The shop is not taking orders right now. Please call us or send an enquiry.';
-        else if (q.overLimit) note = 'Orders above ₹5,00,000 need a quote. Please send an enquiry and we will help.';
-        else if (q.items.some((i) => !i.ok)) note = 'Fix the items marked above to continue.';
+        else if (q.overLimit) note = 'This order is too large to place online. Please call us.';
+        else if ([...q.items, ...q.rentals].some((i) => !i.ok)) note = 'Fix the items marked above to continue.';
       }
       goEl.setAttribute('aria-disabled', String(!can));
       goEl.tabIndex = can ? 0 : -1;
@@ -294,10 +347,11 @@
       emptyEl.hidden = items.length > 0;
       contentEl.hidden = items.length === 0;
       if (!items.length) { latest = null; return; }
-      const byId = new Map(((latest && latest.items) || []).map((l) => [l.id, l]));
+      const byKey = new Map((latest ? [...latest.items, ...latest.rentals] : []).map((l) => [keyOf(l), l]));
       rebuild(items.map((i) => {
-        const known = byId.get(i.id);
-        return renderLine(known ? { ...known, qty: i.qty, linePaise: known.unitPaise != null ? known.unitPaise * i.qty : null } : { id: i.id, qty: i.qty, ok: true }, null);
+        const known = byKey.get(keyOf(i));
+        const at = (paise) => (paise != null ? (paise / known.qty) * i.qty : paise);
+        return renderLine(known ? { ...known, qty: i.qty, linePaise: at(known.linePaise), rentPaise: at(known.rentPaise), depositPaise: at(known.depositPaise) } : { ...i, ok: true }, null);
       }));
     }
 
@@ -308,7 +362,7 @@
       const mine = ++seq;
       contentEl.setAttribute('aria-busy', 'true');
       timer = setTimeout(async () => {
-        const res = await Cart.quote(items);
+        const res = await Cart.quote();
         if (mine !== seq) return;
         contentEl.removeAttribute('aria-busy');
         $('cart-error').hidden = res.ok;
@@ -320,9 +374,10 @@
         latest = res.data;
         // The server's reasons and prices replace the quick draw.
         if (!Cart.items().length) return;
-        rebuild(res.data.items.map((l) => renderLine(l, null)));
+        const lines = [...res.data.items, ...res.data.rentals];
+        rebuild(lines.map((l) => renderLine(l, null)));
         renderSummary(res.data);
-        if (res.data.items.some((l) => !l.ok)) say('Some items in your cart need attention.');
+        if (lines.some((l) => !l.ok)) say('Some items in your cart need attention.');
       }, 250);
     }
 

@@ -39,6 +39,9 @@ const ProductsDB = {
         return '/product/' + encodeURIComponent(p.id);
     },
 
+    /** /shop/sleep-niv. Same rule as catSlug in api/_lib/text.js. */
+    categorySlug: (c) => String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+
     getCategories: function() {
         return [
             'Oxygen Therapy',

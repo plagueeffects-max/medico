@@ -38,6 +38,14 @@ function cleanItems(items) {
   return { data: [...map].map(([id, qty]) => ({ id, qty })) };
 }
 
+/** Rental lines: [{ id, from, to, qty }]. Only the shape is checked here; dates and units are judged line by line. */
+function cleanRentals(rentals) {
+  if (rentals === undefined || rentals === null) return { data: [] };
+  if (!Array.isArray(rentals) || rentals.length > MAX_LINES) return { error: `A cart can hold at most ${MAX_LINES} rentals.` };
+  const data = rentals.map((r) => ({ id: str(r && r.id, 100), from: str(r && r.from, 10), to: str(r && r.to, 10), qty: Number(r && r.qty) }));
+  return data.some((r) => !r.id) ? { error: 'Each rental needs an id.' } : { data };
+}
+
 function validateBuyer(b, address, buyerGstin) {
   b = b || {}; address = address || {};
   const name = str(b.name, 300);
@@ -67,4 +75,4 @@ function readConsent(c) {
   return { data, marketing: Boolean(c && c.marketing === true) };
 }
 
-module.exports = { LIMITS, inJammuKashmir, validEmail, validName, MAX_QTY_PER_ITEM, MAX_LINES, normalisePhone, validPincode, validGstin, cleanItems, validateBuyer, readConsent };
+module.exports = { LIMITS, inJammuKashmir, validEmail, validName, MAX_QTY_PER_ITEM, MAX_LINES, normalisePhone, validPincode, validGstin, cleanItems, cleanRentals, validateBuyer, readConsent };

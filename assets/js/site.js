@@ -72,8 +72,7 @@ if (strip) {
   strip.addEventListener('click', (e) => {
     // Following the offer fills its code in, so nobody has to remember and type it
     if (e.target.closest('a') && shown && shown.code && window.MedicoCart) {
-      if (shown.scope !== 'rental') window.MedicoCart.code.set(shown.code);
-      if (shown.scope !== 'sale') window.MedicoCart.rentCode.set(shown.code);
+      window.MedicoCart.code.set(shown.code);
     }
     if (!e.target.closest('button')) return;
     strip.hidden = true;
@@ -322,6 +321,7 @@ const MODES = {
   quote: { eyebrow: 'Free consultation', title: 'Request a quote', sub: 'Tell us what you need. A specialist calls you back, usually the same day.' },
   callback: { eyebrow: 'Callback', title: 'Request a callback', sub: 'Leave your number and a good time to call. We will ring you back.' },
   rental: { eyebrow: 'Rental', title: 'Ask to rent', sub: 'Tell us the dates you need. We call you back with the rent, the deposit and whether it is available.' },
+  service: { eyebrow: 'Service', title: 'Book a service or repair', sub: 'Installation, maintenance contracts and repairs. Tell us the machine and the fault, and an engineer calls you back.' },
   contact: { eyebrow: 'Contact us', title: 'How can we help?', sub: 'Equipment, pricing, service or a repair. Send a note and the right person replies.' },
 };
 let mode = 'quote';
@@ -341,6 +341,7 @@ document.addEventListener('click', (e) => {
   document.getElementById('enquiry-title').textContent = copy.title;
   document.getElementById('enquiry-sub').textContent = copy.sub;
   showStep('form');
+  if (form && mode === 'service') form.elements.interest.value = 'Service / AMC / repair';
   const product = btn.dataset.product;
   if (product && form) form.elements.message.value = mode === 'rental' ? `I would like to rent: ${product}` : `Interested in: ${product}`;
   dialog.showModal();
@@ -422,10 +423,36 @@ if (dialog && form) {
   });
 }
 
+/* ---------- Share ----------
+   The page's own address, so the preview card in the chat is the one the server made for it. */
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-share]');
+  if (!btn) return;
+  const data = { title: document.title.replace(/ \| Medico$/, ''), url: location.origin + location.pathname };
+  if (navigator.share) { try { await navigator.share(data); } catch { /* dismissed */ } return; }
+  try {
+    await navigator.clipboard.writeText(data.url);
+    const label = btn.querySelector('span');
+    label.dataset.was = label.dataset.was || label.textContent;
+    label.textContent = 'Link copied';
+    setTimeout(() => { label.textContent = label.dataset.was; }, 2000);
+  } catch { window.prompt('Copy this link', data.url); }
+});
+
 /* ---------- Email alert for every enquiry (Web3Forms) ----------
    The access key is public by design: Web3Forms only ever delivers to the
    inbox registered with it. Swap it here when moving off the testing key. */
 const WEB3FORMS_KEY = '52fa89c9-2f99-4dfc-8eb1-97453357d54a';
+/** An order to confirm by phone. Only the number goes out: the name, phone and address stay in the admin. */
+window.medicoOrderAlert = (id) => {
+  fetch('https://api.web3forms.com/submit', {
+    method: 'POST', keepalive: true, // the page moves on to the order at once
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ access_key: WEB3FORMS_KEY, subject: `New Medico order ${id}`, from_name: 'Medico website',
+      message: `A new order is waiting for your call. Nothing has been paid.\n\nOpen it: ${location.origin}/admin#order/${id}` }),
+  }).catch(() => {});
+};
+
 async function sendEmailAlert(d) {
   try {
     const res = await fetch('https://api.web3forms.com/submit', {

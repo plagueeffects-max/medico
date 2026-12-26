@@ -37,8 +37,8 @@ function formatPaise(paise) {
 }
 
 /**
- * Buyable = visible, sale_enabled, price > 0, gst_rate and country_of_origin set, stock_qty > 0.
- * Takes a medico_products row (snake_case). Anything missing means "Get a quote".
+ * Buyable = can be PAID FOR online: visible, sale_enabled, price > 0, gst_rate and country_of_origin set, stock_qty > 0.
+ * Takes a medico_products row (snake_case). Anything missing means the order is confirmed by phone (isOrderable).
  */
 function isBuyable(p) {
   if (!p) return false;
@@ -53,20 +53,21 @@ function isBuyable(p) {
     && Number.isInteger(stock) && stock > 0;
 }
 
-/** Rentable = visible, rental_enabled, rent_per_day > 0, a deposit set, and at least one rental unit. */
+/** Can go in the cart: visible and not counted as sold out. Without a price, staff give one when they confirm the order. */
+const isOrderable = (p) => Boolean(p) && p.is_visible === true && !(has(p.stock_qty) && num(p.stock_qty) <= 0);
+
+/** Rentable = visible, rental_enabled, rent_per_day > 0 and at least one rental unit. The deposit may still be open. */
 function isRentable(p) {
   if (!p) return false;
   const rent = num(p.rent_per_day);
-  const deposit = num(p.rental_deposit);
   const units = num(p.rental_units);
   return p.is_visible === true
     && p.rental_enabled === true
     && Number.isFinite(rent) && rent > 0
-    && Number.isFinite(deposit) && deposit >= 0
     && Number.isInteger(units) && units > 0;
 }
 
 /** On the Rental page: the owner has given it a rent and at least one unit. Without isRentable, customers ask instead of booking. */
 const isOfferedForRent = (p) => Boolean(p) && p.is_visible === true && num(p.rent_per_day) > 0 && num(p.rental_units) > 0;
 
-module.exports = { isBuyable, isRentable, isOfferedForRent, rupeesToPaise, paiseToRupees, formatPaise };
+module.exports = { isBuyable, isOrderable, isRentable, isOfferedForRent, rupeesToPaise, paiseToRupees, formatPaise };

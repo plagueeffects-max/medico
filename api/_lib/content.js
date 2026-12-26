@@ -3,7 +3,7 @@
 const { query, withTimeout } = require('./db');
 const { stripMarkers } = require('./sanitize');
 const { rootPath, readTimeOf, escHtml } = require('./text');
-const { isBuyable, isRentable, isOfferedForRent } = require('./shop');
+const { isOrderable, isRentable, isOfferedForRent } = require('./shop');
 
 const IST = 'Asia/Kolkata';
 const istDate = (d) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: IST }) : '');
@@ -73,11 +73,9 @@ function productOut(row) {
   const rentable = isRentable(row);
   if (rentable) {
     out.rentPerDay = Number(row.rent_per_day);
-    out.rentalDeposit = Number(row.rental_deposit);
+    if (row.rental_deposit !== null && row.rental_deposit !== undefined) out.rentalDeposit = Number(row.rental_deposit);
   }
-  // An imported price is hidden until the owner confirms it (sale_enabled)
-  if (row.source_id && !row.sale_enabled) { out.price = null; out.originalPrice = null; }
-  out.buyable = isBuyable(row);
+  out.orderable = isOrderable(row);
   out.rentable = rentable;
   // Only the fact, never the rate: the owner has not switched online renting on yet
   if (isOfferedForRent(row)) out.rentalOffered = true;

@@ -217,7 +217,7 @@
       }
       body.focus();
       if (cmd === 'link') {
-        const url = prompt('Link address (https://… or /page.html). Leave empty to remove the link.');
+        const url = prompt('Link address (https://… or /shop). Leave empty to remove the link.');
         if (url === null) return;
         document.execCommand(url ? 'createLink' : 'unlink', false, url);
       } else if (cmd === 'image') {

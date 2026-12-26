@@ -193,7 +193,7 @@ const MODEL = /\b(?:Philips|Schiller|Shalya|ResMed|BMC|Mindray|Dr[aä]ger|GE|Med
 /** Clean the AI's HTML and drop links it made up. Allowed: our visible products, our own pages, news and links in the details. */
 function tidy(html, { facts, details = {}, news = [] }) {
   const typed = JSON.stringify(details);
-  const ok = (href) => (/^\/product\//.test(href) ? Boolean(facts && facts.urls.includes(href)) : /^\/(shop|about|rental)\.html$|^\/$/.test(href) || news.some((n) => n.url === href) || (/^https:\/\//.test(href) && typed.includes(href)));
+  const ok = (href) => (/^\/product\//.test(href) ? Boolean(facts && facts.urls.includes(href)) : /^\/(shop|about|rental)$|^\/$/.test(href) || news.some((n) => n.url === href) || (/^https:\/\//.test(href) && typed.includes(href)));
   return stripDashes(sanitizeArticle(String(html)))
     .replace(/<a(?:\s+href="([^"]*)"[^>]*)?>([\s\S]*?)<\/a>/g, (m, href, inner) => (href && ok(href.replace(/&amp;/g, '&')) ? m : inner));
 }

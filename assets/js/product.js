@@ -17,8 +17,8 @@
   const p = ssr || all.find((x) => x.id === id);
   if (!p) { if ($('product').hidden) $('pd-missing').hidden = false; return; }
 
-  document.title = `${p.title} | Medico Scientific Service Centre`;
-  const catUrl = `/shop.html?category=${encodeURIComponent(p.category)}`;
+  document.title = `${p.title} | Medico`;
+  const catUrl = `/shop/${ProductsDB.categorySlug(p.category)}`;
   $('crumb-cat').textContent = p.category;
   $('crumb-cat').href = catUrl;
   $('crumb-title').textContent = p.title;
@@ -28,8 +28,9 @@
 
   const onRequest = p.stock && p.stock !== 'In Stock';
   const stock = $('pd-stock-pill');
-  stock.textContent = onRequest ? p.stock : 'In stock';
-  stock.classList.add(onRequest ? 'pill-warn' : 'pill-ok');
+  stock.textContent = 'In stock';
+  stock.hidden = Boolean(onRequest);
+  stock.classList.add('pill-ok');
   if (p.brand) { $('pd-brand').hidden = false; $('pd-brand').textContent = p.brand; }
   if (p.sku) { $('pd-sku').hidden = false; $('pd-sku').textContent = `SKU ${p.sku}`; }
   if (Array.isArray(p.features) && p.features.length) {
@@ -39,13 +40,16 @@
   if (Number(p.price) > 0) {
     $('pd-price-wrap').hidden = false;
     $('pd-price').textContent = `₹${Number(p.price).toLocaleString('en-IN')}`;
+  } else if (p.orderable) {
+    $('pd-price-wrap').hidden = false;
+    $('pd-price').textContent = 'Price on request';
+    $('pd-price-note').textContent = 'Order it and we call you with the price first. You pay nothing now.';
   }
 
-  // Buy, rent or ask. Only the server decides what is buyable or rentable (p.buyable, p.rentable).
+  // Buy, rent or ask. Only the server decides what can be ordered or rented (p.orderable, p.rentable).
   const cart = window.MedicoCart;
   const money = (rupees) => (cart ? cart.money(Math.round(rupees * 100)) : `₹${rupees}`);
-  if (p.buyable && cart) {
-    $('pd-price-note').textContent = 'Price includes GST. Delivery is shown before you pay.';
+  if (p.orderable && cart) {
     const add = $('pd-cart');
     add.hidden = false;
     add.addEventListener('click', () => {
@@ -53,31 +57,31 @@
       const note = $('pd-cart-note');
       cart.empty(note);
       if (!r.ok) { note.textContent = 'Your cart is full. Remove something from it first.'; return; }
-      note.append(r.capped ? `You can buy up to ${cart.MAX_QTY} of one item online. ` : 'Added to your cart. ', cart.h('a', { href: '/cart.html' }, 'View cart'));
+      note.append(r.capped ? `You can order up to ${cart.MAX_QTY} of one item online. ` : 'Added to your cart. ', cart.h('a', { href: '/cart' }, 'View cart'));
     });
     // On phones the sticky bar leads with buying; after that it leads to the cart
     const barQuote = document.querySelector('.mobile-bar .btn-accent');
     if (barQuote) {
       const buy = cart.h('button', { type: 'button', class: 'btn btn-dark' }, 'Add to cart');
-      buy.addEventListener('click', () => { add.click(); buy.replaceWith(cart.h('a', { class: 'btn btn-dark', href: '/cart.html' }, 'View cart')); });
+      buy.addEventListener('click', () => { add.click(); buy.replaceWith(cart.h('a', { class: 'btn btn-dark', href: '/cart' }, 'View cart')); });
       barQuote.replaceWith(buy);
     }
   }
   if (p.rentable && Number(p.rentPerDay) > 0) {
     const rent = $('pd-rent');
     rent.hidden = false;
-    rent.href = `/rental.html?product=${encodeURIComponent(p.id)}`;
+    rent.href = `/rental/${encodeURIComponent(p.id)}`;
     const line = $('pd-rent-line');
     line.hidden = false;
-    line.textContent = `To rent: ${money(p.rentPerDay)} a day, plus a refundable deposit of ${money(p.rentalDeposit)}.`;
+    line.textContent = `To rent: ${money(p.rentPerDay)} a day, plus a refundable deposit${p.rentalDeposit === undefined ? '' : ` of ${money(p.rentalDeposit)}`}.`;
   }
   if (p.rentalOffered && !p.rentable && cart) {
     const line = $('pd-rent-line');
     line.hidden = false;
     line.append('Also available to rent. ', cart.h('button', { type: 'button', class: 'link-btn', 'data-open-enquiry': '', 'data-mode': 'rental', 'data-product': p.title }, 'Ask about renting'));
   }
-  // The quote and WhatsApp buttons stay; the quote steps back to outline when another action leads.
-  if (p.buyable || p.rentable) $('pd-quote').classList.replace('btn-dark', 'btn-outline');
+  // Asking is only for what cannot be ordered here (sold out). Everything else has the cart.
+  $('pd-quote').hidden = Boolean(p.orderable || p.rentable);
   $('pd-quote').dataset.product = p.title;
   $('pd-whatsapp').href = `https://wa.me/919419008453?text=${encodeURIComponent(`Hello Medico, I'm interested in ${p.title}. Please share details and pricing.`)}`;
 

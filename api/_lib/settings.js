@@ -31,7 +31,7 @@ const SETTINGS_DEFAULTS = {
 
   // Shop (docs/shop-spec.md). The shop stays closed until the owner opens it.
   shop_open: false,
-  shop_delivery_charge: 0, // rupees; 0 = free delivery
+  shop_delivery_charge: null, // rupees; 0 = free delivery, null = not decided, so staff say it when they confirm an order
   shop_free_delivery_above: 0, // rupees; 0 = no threshold
   shop_pincodes: [], // serviceable PIN codes; empty = no PIN restriction
   shop_grievance_officer: '',
@@ -39,13 +39,15 @@ const SETTINGS_DEFAULTS = {
   shop_default_gst: '', // percent as text; '' = not set. Copied into products that have no GST rate of their own
 };
 
+/** A stored value must be of the default's kind. A null default is a number that may be left open. */
+const fits = (def, v) => (Array.isArray(def) ? Array.isArray(v) : def === null ? v === null || typeof v === 'number' : typeof v === typeof def);
+
 async function getSettings() {
   const out = { ...SETTINGS_DEFAULTS };
   if (!hasDb()) return out;
   const rows = await withTimeout(query('SELECT key, value FROM medico_admin_settings WHERE key = ANY($1)', [Object.keys(SETTINGS_DEFAULTS)]));
   for (const { key, value } of rows) {
-    const def = SETTINGS_DEFAULTS[key];
-    if (Array.isArray(def) ? Array.isArray(value) : typeof value === typeof def) out[key] = value;
+    if (fits(SETTINGS_DEFAULTS[key], value)) out[key] = value;
   }
   return out;
 }
@@ -55,10 +57,7 @@ const getSettingsSafe = () => getSettings().catch(() => ({ ...SETTINGS_DEFAULTS 
 
 /** Save only known keys whose type matches the default. */
 async function saveSettings(patch) {
-  const entries = Object.entries(patch || {}).filter(([k, v]) => {
-    const def = SETTINGS_DEFAULTS[k];
-    return k in SETTINGS_DEFAULTS && (Array.isArray(def) ? Array.isArray(v) : typeof v === typeof def);
-  });
+  const entries = Object.entries(patch || {}).filter(([k, v]) => k in SETTINGS_DEFAULTS && fits(SETTINGS_DEFAULTS[k], v));
   for (const [key, value] of entries) {
     await query(
       `INSERT INTO medico_admin_settings (key, value, updated_at) VALUES ($1, $2::jsonb, now())

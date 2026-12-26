@@ -20,7 +20,7 @@ Module._load = function (request, ...rest) {
 
 const db = require('../api/_lib/db');
 const { setup, shopSchema } = require('./db-setup');
-const { isBuyable, isRentable, rupeesToPaise, paiseToRupees, formatPaise } = require('../api/_lib/shop');
+const { isBuyable, isOrderable, isRentable, rupeesToPaise, paiseToRupees, formatPaise } = require('../api/_lib/shop');
 const { productOut } = require('../api/_lib/content');
 
 let passed = 0;
@@ -104,16 +104,14 @@ const ready = {
     }
     assert.ok(!json.includes('1999'), 'price_max value leaked');
     assert.ok(!json.includes('src-1'), 'source_id value leaked');
-    assert.strictEqual(typeof out.buyable, 'boolean');
+    assert.strictEqual(typeof out.orderable, 'boolean');
     assert.strictEqual(typeof out.rentable, 'boolean');
   });
 
-  await test('an imported price stays hidden until the owner enables the sale', () => {
+  await test('a price is public whether or not it can be paid online; no price stays empty', () => {
     const row = { id: 'x', title: 'X', price: '12.00', original_price: '20.00', source_id: 'src-2', sale_enabled: false };
-    assert.strictEqual(productOut(row).price, null);
-    assert.strictEqual(productOut(row).originalPrice, null);
-    assert.strictEqual(productOut({ ...row, sale_enabled: true }).price, 12);
-    assert.strictEqual(productOut({ ...row, source_id: null }).price, 12);
+    assert.strictEqual(productOut(row).price, 12);
+    assert.strictEqual(productOut({ ...row, price: null }).price, null);
     assert.ok(!('brochureUrl' in productOut({ ...row, brochure_url: 'file.pdf' })));
     assert.strictEqual(productOut({ ...row, brochure_url: '/media/file.pdf' }).brochureUrl, '/media/file.pdf');
   });
@@ -142,12 +140,19 @@ const ready = {
     assert.strictEqual(productOut({ ...r, rental_units: 0 }).rentalOffered, undefined);
   });
 
-  await test('isRentable needs rent, deposit and a unit', () => {
+  await test('isOrderable: visible and not counted as sold out, with or without a price', () => {
+    assert.strictEqual(isOrderable({ is_visible: true, price: null, stock_qty: null }), true);
+    assert.strictEqual(isOrderable({ is_visible: true, stock_qty: 3 }), true);
+    for (const p of [null, { is_visible: false, stock_qty: 3 }, { is_visible: true, stock_qty: 0 }]) assert.strictEqual(isOrderable(p), false);
+  });
+
+  await test('isRentable needs a rent and a unit; the deposit may still be open', () => {
     const r = { is_visible: true, rental_enabled: true, rent_per_day: 200, rental_deposit: 5000, rental_units: 2 };
     assert.strictEqual(isRentable(r), true);
-    for (const patch of [{ rent_per_day: 0 }, { rental_deposit: null }, { rental_units: 0 }, { rental_enabled: false }]) {
+    for (const patch of [{ rent_per_day: 0 }, { rental_units: 0 }, { rental_enabled: false }]) {
       assert.strictEqual(isRentable({ ...r, ...patch }), false, JSON.stringify(patch));
     }
+    assert.strictEqual(isRentable({ ...r, rental_deposit: null }), true);
   });
 
   await test('rupee and paise conversion has no float drift', () => {

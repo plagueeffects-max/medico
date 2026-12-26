@@ -48,7 +48,8 @@ const me = (req, res, q, user) => ok(res, { email: user.sub, ai: aiConfigured() 
 /* ---------------- overview ---------------- */
 async function overview(req, res) {
   const [c] = await query(`SELECT
-      (SELECT count(*)::int FROM medico_orders WHERE status = 'paid') AS orders_to_pack,
+      (SELECT count(*)::int FROM medico_orders o WHERE status = 'placed' AND EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)) AS orders_new,
+      (SELECT count(*)::int FROM medico_orders WHERE status IN ('paid','confirmed')) AS orders_to_pack,
       (SELECT count(*)::int FROM medico_rental_requests WHERE status = 'requested') AS rentals_new,
       (SELECT count(*)::int FROM medico_inquiries WHERE status = 'new') AS inquiries_new,
       (SELECT count(*)::int FROM medico_blog_posts WHERE status = 'published') AS posts_live,

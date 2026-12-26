@@ -59,7 +59,7 @@ async function shopSchema() {
     id VARCHAR(20) PRIMARY KEY DEFAULT ('MD' || upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8))),
     token_hash VARCHAR(64) NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'pending_payment'
-      CHECK (status IN ('pending_payment','paid','packed','shipped','delivered','cancelled','expired','refund_due','refunded')),
+      CHECK (status IN ('pending_payment','placed','confirmed','paid','packed','shipped','delivered','cancelled','expired','refund_due','refunded')),
     buyer_name VARCHAR(120) NOT NULL,
     buyer_phone VARCHAR(20) NOT NULL,
     buyer_email VARCHAR(200),
@@ -182,6 +182,17 @@ async function shopSchema() {
     await q(`CREATE INDEX IF NOT EXISTS idx_${t}_offer ON ${t}(offer_id) WHERE offer_id IS NOT NULL`);
   }
   await q(`ALTER TABLE medico_order_items ADD COLUMN IF NOT EXISTS discount_paise INT NOT NULL DEFAULT 0 CHECK (discount_paise >= 0)`);
+
+  // Orders the shop confirms by phone: no online payment, so a price or a deposit may still be open when they arrive
+  await q(`ALTER TABLE medico_orders DROP CONSTRAINT IF EXISTS medico_orders_status_check, ADD CONSTRAINT medico_orders_status_check
+    CHECK (status IN ('pending_payment','placed','confirmed','paid','packed','shipped','delivered','cancelled','expired','refund_due','refunded'))`);
+  await q(`ALTER TABLE medico_orders ADD COLUMN IF NOT EXISTS to_confirm BOOLEAN NOT NULL DEFAULT FALSE`);
+  await q(`ALTER TABLE medico_orders ADD COLUMN IF NOT EXISTS paid_via VARCHAR(20)`);
+  await q(`ALTER TABLE medico_order_items ALTER COLUMN unit_price_paise DROP NOT NULL`);
+  await q(`ALTER TABLE medico_rental_requests ALTER COLUMN deposit_paise DROP NOT NULL`);
+  // A rental booked through the cart belongs to that order, which holds the address and the offer
+  await q(`ALTER TABLE medico_rental_requests ADD COLUMN IF NOT EXISTS order_id VARCHAR(20) REFERENCES medico_orders(id)`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_rental_requests_order ON medico_rental_requests(order_id) WHERE order_id IS NOT NULL`);
 
   // Every stock change writes one row here, in the same transaction as the change
   await q(`CREATE TABLE IF NOT EXISTS medico_stock_moves (

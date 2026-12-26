@@ -9,7 +9,8 @@ const { Editor, PAGES, readTemplate, applyCopy } = require('./_lib/html-edit');
 const { postOut, productOut, isIndexable, getPostRow, getProductRow, getPublishedPostRows, getProductRows } = require('./_lib/content');
 const { getSettingsSafe } = require('./_lib/settings');
 const { ldJson, orgLd, abs } = require('./_lib/seo');
-const { escHtml, plainText } = require('./_lib/text');
+const { catSlug, escHtml, plainText } = require('./_lib/text');
+const { isOfferedForRent } = require('./_lib/shop');
 const { stripOffer } = require('./_lib/offers');
 
 const CACHE = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=86400' };
@@ -92,7 +93,7 @@ async function renderPost(ed, slug, res) {
   if (row === undefined) return null; // database down: serve the template, post.js uses its fallback
   if (!row) {
     ed.attrs(ed.$('#post-missing'), { hidden: null });
-    setHead(ed, { title: 'Article not found | Medico blog', description: 'This article may have been moved or removed.', canonical: `${siteUrl()}/blog.html`, image: abs('/images/og/blog.jpg'), type: 'website', robots: 'noindex, follow' });
+    setHead(ed, { title: 'Article not found | Medico', description: 'This article may have been moved or removed.', canonical: `${siteUrl()}/blog`, image: abs('/images/og/blog.jpg'), type: 'website', robots: 'noindex, follow' });
     return 404;
   }
   if (row.slug !== slug) { res.setHeader('Location', `/blog/${encodeURIComponent(row.slug)}`); return 301; }
@@ -110,7 +111,7 @@ function fillPost(ed, row, all, s) {
   const indexable = isIndexable(row);
 
   setHead(ed, {
-    title: `${p.metaTitle} | Medico blog`,
+    title: `${p.metaTitle} | Medico`,
     description: p.metaDescription || plainText(p.subheading),
     canonical: url, image, type: 'article',
     card: cardUrl('post', p.slug, p.title, p.image, row.updated_at || ''), imageAlt: p.title,
@@ -129,7 +130,7 @@ function fillPost(ed, row, all, s) {
         author: /team/i.test(author) ? { '@type': 'Organization', name: s.business_name, url: `${siteUrl()}/` } : { '@type': 'Person', name: author },
         publisher: orgLd(s),
       })
-      + breadcrumb([['Home', '/'], ['Blog', '/blog.html'], [p.title, `/blog/${p.slug}`]])
+      + breadcrumb([['Home', '/'], ['Blog', '/blog'], [p.title, `/blog/${p.slug}`]])
       + (Array.isArray(row.faq) && row.faq.length ? ld({
         '@type': 'FAQPage',
         mainEntity: row.faq.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })),
@@ -155,7 +156,7 @@ async function renderProduct(ed, id) {
   if (row === undefined) return null;
   if (!row) {
     ed.attrs(ed.$('#pd-missing'), { hidden: null });
-    setHead(ed, { title: 'Product not found | Medico Scientific Service Centre', description: 'This product may have been moved or removed.', canonical: `${siteUrl()}/shop.html`, image: abs('/images/og/shop.jpg'), type: 'website', robots: 'noindex, follow' });
+    setHead(ed, { title: 'Product not found | Medico', description: 'This product may have been moved or removed.', canonical: `${siteUrl()}/shop`, image: abs('/images/og/shop.jpg'), type: 'website', robots: 'noindex, follow' });
     return 404;
   }
   const p = productOut(row);
@@ -163,20 +164,21 @@ async function renderProduct(ed, id) {
   const url = `${siteUrl()}/product/${encodeURIComponent(p.id)}`;
   const image = abs(p.mainImage);
   setHead(ed, {
-    title: `${p.title} | ${s.business_name}`,
+    title: `${p.title} | Medico`,
     description: plainText(p.description).slice(0, 160) || `${p.title} from ${s.business_name}, ${s.address_city}.`,
     canonical: url, image, type: 'product',
     card: cardUrl('product', p.id, p.title, p.mainImage), imageAlt: p.title,
-    // No offers/ratings: prices are quoted on request, and we never invent ratings
+    // A price only when the owner has set one, and stock only when it is counted. We never invent ratings.
     extra: ld({
       '@type': 'Product', name: p.title, description: plainText(p.description), image: [image], url,
       category: p.category, ...(p.brand ? { brand: { '@type': 'Brand', name: p.brand } } : {}), ...(p.sku ? { sku: p.sku } : {}),
-    }) + breadcrumb([['Home', '/'], ['Products', '/shop.html'], [p.category, `/shop.html?category=${encodeURIComponent(p.category)}`], [p.title, `/product/${encodeURIComponent(p.id)}`]]),
+      ...(p.price > 0 ? { offers: { '@type': 'Offer', url, price: p.price, priceCurrency: 'INR', ...(row.stock_qty === null ? {} : { availability: `https://schema.org/${row.stock_qty > 0 ? 'InStock' : 'OutOfStock'}` }) } } : {}),
+    }) + breadcrumb([['Home', '/'], ['Products', '/shop'], [p.category, `/shop/${catSlug(p.category)}`], [p.title, `/product/${encodeURIComponent(p.id)}`]]),
   });
   ed.attrs(ed.$('#product'), { hidden: null });
   ed.inner(ed.$('#crumb-title'), escHtml(p.title));
   ed.inner(ed.$('#crumb-cat'), escHtml(p.category));
-  ed.attrs(ed.$('#crumb-cat'), { href: `/shop.html?category=${encodeURIComponent(p.category)}` });
+  ed.attrs(ed.$('#crumb-cat'), { href: `/shop/${catSlug(p.category)}` });
   ed.inner(ed.$('#pd-category'), escHtml(p.category));
   ed.inner(ed.$('#pd-title'), escHtml(p.title));
   ed.inner(ed.$('#pd-desc'), escHtml(p.description));
@@ -190,6 +192,27 @@ async function renderProduct(ed, id) {
   return 200;
 }
 
+/** /shop/<category>: the products page with its own title. False when there is no such category. */
+function shopHead(ed, slug, rows) {
+  const name = (rows.find((r) => catSlug(r.category) === slug) || {}).category;
+  if (!name) return false;
+  setHead(ed, { title: `${name} | Medico`, description: `${name} equipment from Medico in Srinagar: see prices, order online or ask us which model fits.`,
+    canonical: `${siteUrl()}/shop/${slug}`, image: abs('/images/og/shop.jpg'), card: abs('/images/og/shop.jpg?v=2'), imageAlt: `${name} at Medico`, type: 'website',
+    extra: breadcrumb([['Home', '/'], ['Products', '/shop'], [name, `/shop/${slug}`]]) });
+  return true;
+}
+
+/** /rental/<product>: a link shared in a chat shows this product, not the general rental page. */
+function rentalHead(ed, id, rows) {
+  const row = rows.find((r) => r.id === id && isOfferedForRent(r));
+  if (!row) return false;
+  const p = productOut(row);
+  setHead(ed, { title: `Rent ${p.title} | Medico`, description: `Rent ${p.title} by the day in Srinagar. Choose your dates and see the rent before you ask.`,
+    canonical: `${siteUrl()}/rental/${encodeURIComponent(p.id)}`, image: abs(p.mainImage), card: cardUrl('product', p.id, p.title, p.mainImage), imageAlt: p.title, type: 'product',
+    extra: breadcrumb([['Home', '/'], ['Rental', '/rental'], [p.title, `/rental/${encodeURIComponent(p.id)}`]]) });
+  return true;
+}
+
 module.exports = async (req, res) => {
   const q = getQuery(req);
   let page = q.page || 'index';
@@ -197,6 +220,8 @@ module.exports = async (req, res) => {
   // Old query-string article/product URLs move to the clean ones
   if (page === 'post' && !q.slug && q.id) return send(res, 301, '', { Location: `/blog/${encodeURIComponent(q.id)}` });
   if (page === 'product' && !q.slug && q.id) return send(res, 301, '', { Location: `/product/${encodeURIComponent(q.id)}` });
+  if (page === 'shop' && !q.slug && q.category) return send(res, 301, '', { Location: `/shop/${catSlug(q.category)}` });
+  if (page === 'rental' && !q.slug && q.product) return send(res, 301, '', { Location: `/rental/${encodeURIComponent(q.product)}` });
   if (!PAGES[page]) page = 'index';
 
   let html;
@@ -226,6 +251,10 @@ module.exports = async (req, res) => {
     if (page === 'shop' || page === 'rental' || (page === 'product' && q.slug)) {
       const rows = await withTimeout(getProductRows(), 2500).catch(() => null);
       if (rows && rows.length) ed.appendTo('body', inlineData('ssr-products', { products: rows.map(productOut) }));
+      if (rows && q.slug && page !== 'product' && !(page === 'shop' ? shopHead : rentalHead)(ed, q.slug, rows)) {
+        setHead(ed, { title: 'Page not found | Medico', description: 'This page may have been moved or removed.', canonical: `${siteUrl()}/${page}`, image: abs('/images/og/shop.jpg'), type: 'website', robots: 'noindex, follow' });
+        status = 404;
+      }
     }
     // The offer strip arrives with the page, so nothing jumps; site.js then checks it is still running
     const [offer, copy] = await Promise.all([stripOffer().catch(() => null), copyOverrides()]);

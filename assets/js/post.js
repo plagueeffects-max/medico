@@ -25,7 +25,7 @@
     return;
   }
 
-  document.title = `${blog.title} | Medico blog`;
+  document.title = `${blog.title} | Medico`;
   // The server already wrote the header; rewriting it mid-entrance would make it jump
   if (!ssr) {
     $('crumb-title').textContent = blog.title;
@@ -83,16 +83,6 @@
     else content.textContent = String(blog.content || '').replace(/<[^>]*>/g, ' ');
   }
   $('post').hidden = false;
-
-  // Share
-  $('share-btn').addEventListener('click', async () => {
-    const data = { title: blog.title, url: window.location.href };
-    if (navigator.share) { try { await navigator.share(data); } catch { /* dismissed */ } return; }
-    try {
-      await navigator.clipboard.writeText(data.url);
-      $('share-btn').lastChild.textContent = 'Link copied';
-    } catch { window.prompt('Copy this link', data.url); }
-  });
 
   // Related articles: same topic first, then newest
   const related = blogs

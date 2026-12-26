@@ -3,18 +3,18 @@ const { query, withTimeout } = require('./db');
 const { getSettingsSafe } = require('./settings');
 const { postOut, productOut, isIndexable, getPublishedPostRows, getProductRows, istDate } = require('./content');
 const { siteUrl } = require('./http');
-const { plainText } = require('./text');
+const { catSlug, plainText } = require('./text');
 
 // Move this when the static page templates really change
 const STATIC_LASTMOD = '2026-12-26';
 const STATIC_PAGES = [
   ['/', 'weekly', '1.0'],
-  ['/shop.html', 'weekly', '0.9'],
-  ['/rental.html', 'weekly', '0.8'],
-  ['/about.html', 'monthly', '0.8'],
-  ['/blog.html', 'weekly', '0.8'],
-  ['/privacy-policy.html', 'yearly', '0.3'],
-  ['/terms.html', 'yearly', '0.3'],
+  ['/shop', 'weekly', '0.9'],
+  ['/rental', 'weekly', '0.8'],
+  ['/about', 'monthly', '0.8'],
+  ['/blog', 'weekly', '0.8'],
+  ['/privacy', 'yearly', '0.3'],
+  ['/terms', 'yearly', '0.3'],
 ];
 
 const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -38,7 +38,8 @@ async function sitemapXml() {
   const url = (loc, lastmod, freq, pri, image) =>
     `  <url><loc>${xmlEsc(abs(loc))}</loc><lastmod>${lastmod}</lastmod><changefreq>${freq}</changefreq><priority>${pri}</priority>${image ? `<image:image><image:loc>${xmlEsc(abs(image))}</image:loc></image:image>` : ''}</url>`;
   const lines = [
-    ...STATIC_PAGES.map(([p, f, pr]) => url(p, p === '/blog.html' ? newestPost : staticDay, f, pr)),
+    ...STATIC_PAGES.map(([p, f, pr]) => url(p, p === '/blog' ? newestPost : staticDay, f, pr)),
+    ...[...new Set(products.map((p) => p.category).filter(Boolean))].map((c) => url(`/shop/${catSlug(c)}`, staticDay, 'weekly', '0.7')),
     ...indexable.map((r) => { const p = postOut(r); return url(`/blog/${p.slug}`, istDate(r.updated_at || r.published_at), 'monthly', '0.7', p.image); }),
     ...products.map((r) => { const p = productOut(r); return url(`/product/${encodeURIComponent(p.id)}`, istDate(r.updated_at || r.created_at), 'monthly', '0.6', p.mainImage); }),
   ];
@@ -67,10 +68,10 @@ async function llmsTxt() {
     '## Core pages',
     '',
     `- [Home](${base}/): company overview, product categories, testimonials, contact`,
-    `- [Products](${base}/shop.html): equipment catalogue${cats.length ? ` (${cats.join(', ')})` : ''}`,
-    `- [Rental](${base}/rental.html): medical equipment to rent by the day, confirmed by phone`,
-    `- [About](${base}/about.html): history, founder, brand partnerships, address`,
-    `- [Insights](${base}/blog.html): equipment guidance and healthcare updates for Jammu & Kashmir`,
+    `- [Products](${base}/shop): equipment catalogue${cats.length ? ` (${cats.join(', ')})` : ''}`,
+    `- [Rental](${base}/rental): medical equipment to rent by the day, confirmed by phone`,
+    `- [About](${base}/about): history, founder, brand partnerships, address`,
+    `- [Insights](${base}/blog): equipment guidance and healthcare updates for Jammu & Kashmir`,
     '',
     '## Key facts',
     '',
@@ -102,8 +103,8 @@ async function llmsTxt() {
     '',
     '## Policies',
     '',
-    `- [Privacy Policy](${base}/privacy-policy.html)`,
-    `- [Terms of Service](${base}/terms.html)`,
+    `- [Privacy Policy](${base}/privacy)`,
+    `- [Terms of Service](${base}/terms)`,
     '',
   ].join('\n');
 }
