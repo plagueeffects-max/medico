@@ -1362,3 +1362,10 @@ body.has-savebar .toasts { bottom: 88px; }
 }
 .scrim { position: fixed; inset: 0; background: rgba(24, 24, 27, .35); z-index: 75; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Shop screens: long order ids, names and alert text must wrap inside the card on a phone */
+.notice-banner { flex-wrap: wrap; }
+.notice-banner-body { min-width: 0; overflow-wrap: anywhere; }
+.notice-banner-body .list li { flex-wrap: wrap; overflow-wrap: anywhere; }
+.table td.num { white-space: nowrap; }
+.table.cards td { min-width: 0; overflow-wrap: anywhere; }

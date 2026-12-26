@@ -1,0 +1,680 @@
+// Shop admin logic: product readiness, stock, orders, rentals, settings, CSV export and the audit log.
+// api/admin.js only routes to these functions. Rules: docs/shop-spec.md and the FUR-72 ticket.
+// Every guard that matters lives in SQL, so two staff acting at once cannot skip or repeat a step.
+// The audit log holds ids and plain values, never a buyer's name, phone, email or address.
+const { query, transaction } = require('./db');
+const { isBuyable, isRentable, rupeesToPaise } = require('./shop');
+const { getSettings, saveSettings } = require('./settings');
+const razorpay = require('./shop-razorpay');
+const shopOrders = require('./shop-orders');
+const shopRental = require('./shop-rental');
+const { validPincode } = require('./shop-validate');
+const { str } = require('./text');
+
+const fail = (status, code, message, extra) => Object.assign(new Error(message), { status, code, extra });
+const has = (v) => v !== null && v !== undefined && String(v).trim() !== '';
+const num = (v) => (has(v) ? Number(v) : NaN);
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+const noControl = (s) => String(s || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+const likeEscape = (s) => s.replace(/[\\%_]/g, '\\$&');
+
+const LOW_STOCK = 3;
+const PAGE_SIZE = 25;
+const ORDER_STATUSES = ['pending_payment', 'paid', 'packed', 'shipped', 'delivered', 'cancelled', 'expired', 'refund_due', 'refunded'];
+const RENTAL_STATUSES = ['requested', 'confirmed', 'out', 'returned', 'cancelled'];
+// The only allowed order steps: target status -> the status it must come from.
+const ORDER_FROM = { packed: 'paid', shipped: 'packed', delivered: 'shipped' };
+const ID_TYPES = ['aadhaar', 'driving_licence', 'passport', 'voter_id', 'pan', 'other'];
+
+/** One audit row (used after a change that has no single guarded statement of its own). */
+const auditStatement = (actor, action, type, id, detail = {}) => [
+  `INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) VALUES ($1,$2,$3,$4,$5::jsonb)`,
+  [str(actor, 200) || 'unknown', action, type, id == null ? null : String(id).slice(0, 100), JSON.stringify(detail)],
+];
+const audit = (...args) => query(...auditStatement(...args));
+
+// ---------------------------------------------------------------- products
+
+/** What is still missing before a product can be sold online. Same rule as isBuyable, in words. */
+function saleMissing(p) {
+  const out = [];
+  if (!(num(p.price) > 0)) out.push({ field: 'price', text: 'a price above 0' });
+  if (!has(p.gst_rate) || !(num(p.gst_rate) >= 0)) out.push({ field: 'gst_rate', text: 'a GST rate' });
+  if (!has(p.country_of_origin)) out.push({ field: 'country_of_origin', text: 'a country of origin' });
+  const stock = num(p.stock_qty);
+  if (!(Number.isInteger(stock) && stock > 0)) out.push({ field: 'stock_qty', text: 'at least 1 unit in stock (add stock on the Stock page)' });
+  return out;
+}
+
+/** What is still missing before a product can be rented out online. */
+function rentalMissing(p) {
+  const out = [];
+  if (!(num(p.rent_per_day) > 0)) out.push({ field: 'rent_per_day', text: 'a rent per day above 0' });
+  if (!has(p.rental_deposit) || !(num(p.rental_deposit) >= 0)) out.push({ field: 'rental_deposit', text: 'a deposit (0 is allowed)' });
+  const units = num(p.rental_units);
+  if (!(Number.isInteger(units) && units > 0)) out.push({ field: 'rental_units', text: 'at least 1 rental unit' });
+  return out;
+}
+
+const sentence = (list) => list.map((m) => m.text).join(', ');
+
+/** Number field: '' or null clears it, anything else must be a number inside the range. */
+function numberField(v, label, { min = 0, max = 100000000, int = false } = {}) {
+  if (v === '' || v === null) return null;
+  const n = typeof v === 'number' ? v : (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN);
+  if (!Number.isFinite(n)) throw fail(400, 'bad_field', `${label} must be a number.`);
+  if (n < min) throw fail(400, 'bad_field', `${label} cannot be below ${min}.`);
+  if (n > max) throw fail(400, 'bad_field', `${label} is too large.`);
+  if (int && !Number.isInteger(n)) throw fail(400, 'bad_field', `${label} must be a whole number.`);
+  return int ? n : Math.round(n * 100) / 100;
+}
+
+const text = (v, max) => noControl(typeof v === 'string' ? v : '').slice(0, max);
+
+/**
+ * Shop columns from an admin form. Only keys that are present are returned, so a form that does not
+ * send a column can never blank it. stock_qty is deliberately absent: stock changes only on the Stock page.
+ */
+function cleanShopFields(b) {
+  const out = {};
+  const has_ = (k) => Object.prototype.hasOwnProperty.call(b, k);
+  if (has_('kind')) {
+    if (!['product', 'accessory'].includes(b.kind)) throw fail(400, 'bad_field', 'Kind must be product or accessory.');
+    out.kind = b.kind;
+  }
+  if (has_('subcategory')) out.subcategory = text(b.subcategory, 100);
+  if (has_('price')) out.price = numberField(b.price, 'Price');
+  if (has_('gst_rate')) out.gst_rate = numberField(b.gst_rate, 'GST rate', { max: 40 });
+  if (has_('hsn')) {
+    const hsn = text(b.hsn, 12);
+    if (hsn && !/^\d{4,8}$/.test(hsn)) throw fail(400, 'bad_field', 'HSN must be 4 to 8 digits.');
+    out.hsn = hsn || null;
+  }
+  if (has_('country_of_origin')) out.country_of_origin = text(b.country_of_origin, 80) || null;
+  if (has_('importer')) out.importer = text(b.importer, 300) || null;
+  if (has_('needs_prescription')) out.needs_prescription = b.needs_prescription === true;
+  if (has_('sale_enabled')) out.sale_enabled = b.sale_enabled === true;
+  if (has_('rental_enabled')) out.rental_enabled = b.rental_enabled === true;
+  if (has_('rent_per_day')) out.rent_per_day = numberField(b.rent_per_day, 'Rent per day');
+  if (has_('rental_deposit')) out.rental_deposit = numberField(b.rental_deposit, 'Deposit');
+  if (has_('rental_units')) out.rental_units = numberField(b.rental_units, 'Rental units', { max: 10000, int: true });
+  return out;
+}
+
+/** Refuse a save that would leave a switch on without what it needs. `before` is the stored row, null on create. */
+function checkSwitches(before, after) {
+  const turningOnSale = after.sale_enabled === true && !(before && before.sale_enabled === true);
+  if (after.sale_enabled === true) {
+    // Stock can run out while the switch is on; it only has to be there when the switch is first turned on.
+    const miss = saleMissing(after).filter((m) => turningOnSale || m.field !== 'stock_qty');
+    if (miss.length) throw fail(400, 'sale_incomplete', `Online sale cannot be on yet. Still needed: ${sentence(miss)}.`, { missing: miss });
+  }
+  const turningOnRental = after.rental_enabled === true && !(before && before.rental_enabled === true);
+  if (after.rental_enabled === true && (turningOnRental || before)) {
+    const miss = rentalMissing(after);
+    if (miss.length) throw fail(400, 'rental_incomplete', `Renting cannot be on yet. Still needed: ${sentence(miss)}.`, { missing: miss });
+  }
+}
+
+const AUDITED = ['price', 'gst_rate', 'hsn', 'country_of_origin', 'importer', 'kind', 'subcategory', 'needs_prescription', 'is_visible',
+  'sale_enabled', 'rental_enabled', 'rent_per_day', 'rental_deposit', 'rental_units'];
+const same = (a, b) => (a === null || a === undefined || a === '' ? '' : String(a)) === (b === null || b === undefined || b === '' ? '' : String(b));
+
+/** Audit row for a product save, only when a tracked column really changed. Returns a statement or null. */
+function productAudit(actor, id, before, fields) {
+  const changed = {};
+  for (const k of AUDITED) if (k in fields && !same(before && before[k], fields[k])) changed[k] = [before ? (before[k] ?? null) : null, fields[k] ?? null];
+  return Object.keys(changed).length ? auditStatement(actor, before ? 'product_edit' : 'product_create', 'product', id, { changed }) : null;
+}
+
+const PRODUCT_LIST_SQL = `
+  WITH b AS (
+    SELECT p.id, p.title, p.category, p.subcategory, p.kind, p.brand, p.sku, p.price, p.price_max, p.original_price, p.gst_rate, p.hsn,
+           p.country_of_origin, p.importer, p.needs_prescription, p.is_visible, p.sale_enabled, p.stock_qty, p.rental_enabled,
+           p.rent_per_day, p.rental_deposit, p.rental_units, p.main_image,
+           (p.price IS NULL OR p.price <= 0) AS no_price,
+           (p.stock_qty IS NULL OR p.stock_qty = 0) AS no_stock,
+           (p.gst_rate IS NULL) AS missing_gst,
+           (p.country_of_origin IS NULL OR btrim(p.country_of_origin) = '') AS missing_origin,
+           (btrim(COALESCE(p.sku, '')) <> '' AND count(*) OVER (PARTITION BY lower(btrim(p.sku))) > 1) AS reused_sku,
+           (count(*) OVER (PARTITION BY lower(btrim(p.title))) > 1) AS duplicate_name
+      FROM medico_products p)
+  SELECT * FROM b ORDER BY title`;
+
+const FLAGS = ['no_price', 'no_stock', 'missing_gst', 'missing_origin', 'reused_sku', 'duplicate_name'];
+
+async function listShopProducts({ q, attention } = {}) {
+  const rows = await query(PRODUCT_LIST_SQL);
+  const counts = Object.fromEntries(FLAGS.map((f) => [f, rows.filter((r) => r[f]).length]));
+  counts.any = rows.filter((r) => FLAGS.some((f) => r[f])).length;
+  const words = str(q, 100).toLowerCase().split(/\s+/).filter(Boolean);
+  const out = rows
+    .filter((r) => !words.length || words.every((w) => `${r.title} ${r.sku || ''} ${r.brand} ${r.category}`.toLowerCase().includes(w)))
+    .filter((r) => !attention || (attention === 'any' ? FLAGS.some((f) => r[f]) : FLAGS.includes(attention) && r[attention]))
+    .map((r) => ({ ...r, needs: FLAGS.filter((f) => r[f]), buyable: isBuyable(r), sale_missing: saleMissing(r), rental_missing: rentalMissing(r) }));
+  return { products: out, counts, total: rows.length };
+}
+
+async function getShopProduct(id) {
+  const [p] = await query(`SELECT id, title, category, subcategory, kind, brand, sku, price, price_max, original_price, gst_rate, hsn, country_of_origin, importer,
+    needs_prescription, is_visible, sale_enabled, stock_qty, rental_enabled, rent_per_day, rental_deposit, rental_units FROM medico_products WHERE id = $1`, [str(id, 100)]);
+  if (!p) throw fail(404, 'not_found', 'Product not found.');
+  return { ...p, sale_missing: saleMissing(p), rental_missing: rentalMissing(p) };
+}
+
+/** What would be missing if this draft were saved. Nothing is written. */
+async function checkDraft(id, draft) {
+  const [p] = await query(`SELECT * FROM medico_products WHERE id = $1`, [str(id, 100)]);
+  const merged = { ...(p || {}), ...cleanShopFields(draft || {}) };
+  return { sale_missing: saleMissing(merged), rental_missing: rentalMissing(merged) };
+}
+
+/**
+ * Delete a product only if no order or rental ever used it; otherwise hide it. One statement, so an order
+ * placed at the same moment cannot be orphaned.
+ */
+async function deleteOrHideProduct(id, actor) {
+  const [r] = await query(
+    `WITH used AS (SELECT 1 FROM medico_order_items WHERE product_id = $1 UNION ALL SELECT 1 FROM medico_rental_requests WHERE product_id = $1),
+          d AS (DELETE FROM medico_products WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM used) RETURNING id),
+          h AS (UPDATE medico_products SET is_visible = FALSE, updated_at = now() WHERE id = $1 AND EXISTS (SELECT 1 FROM used) RETURNING id),
+          a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                SELECT $2, 'product_delete', 'product', id, '{}'::jsonb FROM d
+                UNION ALL SELECT $2, 'product_hide', 'product', id, '{}'::jsonb FROM h)
+     SELECT (SELECT count(*) FROM d)::int AS deleted, (SELECT count(*) FROM h)::int AS hidden`,
+    [str(id, 100), str(actor, 200) || 'unknown']
+  );
+  if (!r.deleted && !r.hidden) throw fail(404, 'not_found', 'Product not found.');
+  return { deleted: r.deleted === 1, hidden: r.hidden === 1 };
+}
+
+// ---------------------------------------------------------------- stock
+
+const reasonOf = (v) => {
+  const r = text(v, 200);
+  if (r.length < 3) throw fail(400, 'reason_required', 'Please say why the stock is changing (at least 3 letters).');
+  return r;
+};
+
+/**
+ * "add", "remove" or "set" (after a count). Each is ONE statement: the guarded change, its medico_stock_moves row and its
+ * audit row. A remove cannot go below zero. A count only applies if the stock is still what the screen showed,
+ * so it never overwrites a sale that happened in the meantime.
+ */
+async function changeStock(body, actor) {
+  const id = str(body.productId, 100);
+  const mode = body.mode;
+  const reason = reasonOf(body.reason);
+  const who = str(actor, 200) || 'unknown';
+  if (!id) throw fail(400, 'bad_product', 'Choose a product.');
+  const wholeNumber = (v, label, min) => {
+    const n = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v;
+    if (!Number.isInteger(n) || n < min || n > 1000000) throw fail(400, 'bad_qty', `${label} must be a whole number${min ? ' of at least 1' : ''}.`);
+    return n;
+  };
+  let rows;
+  if (mode === 'add') {
+    const qty = wholeNumber(body.qty, 'Quantity', 1);
+    rows = await query(
+      `WITH u AS (UPDATE medico_products SET stock_qty = COALESCE(stock_qty, 0) + $2, updated_at = now() WHERE id = $1 RETURNING id, stock_qty),
+            m AS (INSERT INTO medico_stock_moves (product_id, change, reason, admin_note) SELECT id, $2::int, 'admin_add', $3 FROM u),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                  SELECT $4, 'stock_add', 'product', id, jsonb_build_object('change', $2::int, 'after', stock_qty) FROM u)
+       SELECT stock_qty FROM u`, [id, qty, reason, who]);
+  } else if (mode === 'remove') {
+    const qty = wholeNumber(body.qty, 'Quantity', 1);
+    rows = await query(
+      `WITH u AS (UPDATE medico_products SET stock_qty = stock_qty - $2, updated_at = now() WHERE id = $1 AND stock_qty IS NOT NULL AND stock_qty >= $2 RETURNING id, stock_qty),
+            m AS (INSERT INTO medico_stock_moves (product_id, change, reason, admin_note) SELECT id, -$2::int, 'admin_remove', $3 FROM u),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                  SELECT $4, 'stock_remove', 'product', id, jsonb_build_object('change', -$2::int, 'after', stock_qty) FROM u)
+       SELECT stock_qty FROM u`, [id, qty, reason, who]);
+  } else if (mode === 'set') {
+    const counted = wholeNumber(body.counted, 'The counted number', 0);
+    if (!('expected' in body)) throw fail(400, 'bad_qty', 'Reload the page: the stock figure it showed is missing.');
+    const expected = body.expected === null ? null : wholeNumber(body.expected, 'The stock shown', 0);
+    rows = await query(
+      `WITH u AS (UPDATE medico_products p SET stock_qty = $3, updated_at = now()
+                    FROM (SELECT id, stock_qty AS old FROM medico_products WHERE id = $1 FOR UPDATE) o
+                   WHERE p.id = o.id AND o.old IS NOT DISTINCT FROM $2::int RETURNING p.id, p.stock_qty, o.old),
+            m AS (INSERT INTO medico_stock_moves (product_id, change, reason, admin_note) SELECT id, stock_qty - COALESCE(old, 0), 'admin_count', $4 FROM u),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                  SELECT $5, 'stock_count', 'product', id, jsonb_build_object('before', old, 'after', stock_qty) FROM u)
+       SELECT stock_qty FROM u`, [id, expected, counted, reason, who]);
+  } else {
+    throw fail(400, 'bad_mode', 'Choose add, remove or set after count.');
+  }
+  if (rows.length) return { stock_qty: rows[0].stock_qty };
+  const [now] = await query(`SELECT stock_qty FROM medico_products WHERE id = $1`, [id]);
+  if (!now) throw fail(404, 'not_found', 'Product not found.');
+  if (mode === 'remove') throw fail(409, 'not_enough_stock', now.stock_qty === null ? 'Stock is not tracked for this product yet. Add stock first.' : `Only ${now.stock_qty} in stock, so that many cannot be removed.`, { stock_qty: now.stock_qty });
+  throw fail(409, 'stock_changed', `Stock changed while you were counting (it is now ${now.stock_qty === null ? 'not tracked' : now.stock_qty}). Please count again.`, { stock_qty: now.stock_qty });
+}
+
+async function stockOverview({ q } = {}) {
+  const base = `SELECT id, title, sku, stock_qty, sale_enabled, is_visible FROM medico_products`;
+  const [low, zero, untracked] = await Promise.all([
+    query(`${base} WHERE stock_qty > 0 AND stock_qty <= $1 ORDER BY stock_qty, title`, [LOW_STOCK]),
+    query(`${base} WHERE stock_qty = 0 ORDER BY title`),
+    query(`${base} WHERE stock_qty IS NULL AND sale_enabled ORDER BY title`),
+  ]);
+  const words = str(q, 100).toLowerCase().split(/\s+/).filter(Boolean);
+  const found = words.length
+    ? (await query(`${base} ORDER BY title`)).filter((r) => words.every((w) => `${r.title} ${r.sku || ''}`.toLowerCase().includes(w))).slice(0, 30)
+    : [];
+  return { low, zero, untracked, found, lowAt: LOW_STOCK };
+}
+
+async function stockMoves({ product, limit = 100 } = {}) {
+  const n = Math.min(300, Math.max(1, Number(limit) || 100));
+  return query(
+    `SELECT m.id, m.product_id, p.title, m.change, m.reason, m.order_id, m.admin_note, m.created_at
+       FROM medico_stock_moves m LEFT JOIN medico_products p ON p.id = m.product_id
+      ${product ? 'WHERE m.product_id = $2' : ''} ORDER BY m.id DESC LIMIT $1`,
+    product ? [n, str(product, 100)] : [n]);
+}
+
+// ---------------------------------------------------------------- orders
+
+/** `notes` mixes an internal ip= line with alert lines and staff notes. It is parsed here and never sent out whole. */
+function parseNotes(notes) {
+  const lines = String(notes || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const alerts = lines.filter((l) => /^payment\.dispute\./.test(l) || /^Extra captured payment /.test(l)).map((l) => l.slice(0, 200));
+  const acks = lines.filter((l) => /^ack: \d+$/.test(l)).map((l) => Number(l.slice(5)));
+  const staff = lines.filter((l) => l.startsWith('staff: ')).map((l) => l.slice(7));
+  const acked = acks.length ? Math.max(...acks) : 0;
+  return { alerts, staff, unacked: Math.max(0, alerts.length - acked) };
+}
+
+const nextStatus = (s) => ({ paid: 'packed', packed: 'shipped', shipped: 'delivered' }[s] || null);
+const payLink = (id) => (/^pay_[A-Za-z0-9]+$/.test(id) ? `https://dashboard.razorpay.com/app/payments/${id}` : null);
+
+async function listOrders({ status, q, page } = {}) {
+  const where = [];
+  const params = [];
+  if (ORDER_STATUSES.includes(status)) { params.push(status); where.push(`o.status = $${params.length}`); }
+  const term = str(q, 80);
+  if (term) {
+    const like = `%${likeEscape(term)}%`;
+    const digits = term.replace(/\D/g, '');
+    params.push(like);
+    const parts = [`o.id ILIKE $${params.length}`, `o.buyer_name ILIKE $${params.length}`];
+    if (digits.length >= 4) { params.push(`%${digits}%`); parts.push(`o.buyer_phone LIKE $${params.length}`); }
+    where.push(`(${parts.join(' OR ')})`);
+  }
+  const p = Math.max(1, Math.floor(Number(page)) || 1);
+  params.push(PAGE_SIZE, (p - 1) * PAGE_SIZE);
+  const rows = await query(
+    `SELECT o.id, o.status, o.created_at, o.paid_at, o.buyer_name, o.buyer_phone, o.total_paise, o.courier, o.tracking_number, o.invoice_number,
+            (SELECT COALESCE(sum(qty), 0)::int FROM medico_order_items i WHERE i.order_id = o.id) AS item_count,
+            count(*) OVER ()::int AS total
+       FROM medico_orders o ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY o.created_at DESC, o.id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+  return { orders: rows.map(({ total, ...r }) => r), total: rows[0] ? rows[0].total : 0, page: p, pageSize: PAGE_SIZE };
+}
+
+/** Orders that need a person: refund due, disputes, extra payments, not yet acknowledged. */
+async function ordersNeedingAction() {
+  const rows = await query(
+    `SELECT id, status, buyer_name, total_paise, notes, updated_at FROM medico_orders
+      WHERE status = 'refund_due' OR notes LIKE '%payment.dispute.%' OR notes LIKE '%Extra captured payment %'
+      ORDER BY updated_at DESC LIMIT 100`);
+  return rows.map((r) => ({ r, n: parseNotes(r.notes) }))
+    .filter(({ r, n }) => r.status === 'refund_due' || n.unacked > 0)
+    .map(({ r, n }) => ({
+      id: r.id, status: r.status, buyer_name: r.buyer_name, total_paise: r.total_paise, updated_at: r.updated_at,
+      reasons: [...(r.status === 'refund_due' ? ['Refund due: pay it back in the Razorpay dashboard'] : []), ...n.alerts.slice(-3)],
+    }));
+}
+
+async function getOrder(id) {
+  const [o] = await query(
+    `SELECT id, status, created_at, paid_at, buyer_name, buyer_phone, buyer_email, address_line1, address_line2, city, state, pincode, buyer_gstin,
+            subtotal_paise, delivery_paise, total_paise, razorpay_order_id, invoice_number, courier, tracking_number, hold_expires_at, notes
+       FROM medico_orders WHERE id = $1`, [str(id, 20)]);
+  if (!o) throw fail(404, 'not_found', 'Order not found.');
+  const [items, payments, moves] = await Promise.all([
+    query(`SELECT product_id, title, sku, hsn, gst_rate, unit_price_paise, qty FROM medico_order_items WHERE order_id = $1 ORDER BY id`, [o.id]),
+    query(`SELECT razorpay_payment_id, amount_paise, status, method, refunded_paise, created_at FROM medico_payments WHERE order_id = $1 ORDER BY id`, [o.id]),
+    query(`SELECT m.id, m.product_id, p.title, m.change, m.reason, m.created_at FROM medico_stock_moves m LEFT JOIN medico_products p ON p.id = m.product_id WHERE m.order_id = $1 ORDER BY m.id`, [o.id]),
+  ]);
+  const { notes, ...order } = o; // notes holds the internal ip= line: never leaves the server
+  const n = parseNotes(notes);
+  return {
+    order: { ...order, nextStatus: nextStatus(o.status) },
+    items,
+    payments: payments.map((p) => ({ ...p, dashboardUrl: payLink(p.razorpay_payment_id) })),
+    stockMoves: moves,
+    alerts: n.alerts, unackedAlerts: n.unacked, staffNotes: n.staff,
+    refundNote: 'Refunds are made in the Razorpay dashboard, not here. This order updates by itself when Razorpay confirms the refund.',
+  };
+}
+
+const cleanTrack = (v, label) => {
+  const s = text(v, 80);
+  if (!s) throw fail(400, 'shipping_required', `${label} is required to mark an order shipped.`);
+  return s;
+};
+
+async function changeOrder(body, actor) {
+  const id = str(body.id, 20);
+  const who = str(actor, 200) || 'unknown';
+  if (!id) throw fail(400, 'bad_order', 'Choose an order.');
+  const action = body.action;
+
+  if (action === 'status') {
+    const to = body.to;
+    if (to === 'paid') throw fail(400, 'not_allowed', 'An order becomes paid only when Razorpay confirms the payment. It cannot be marked paid here.');
+    const from = ORDER_FROM[to];
+    if (!from) throw fail(400, 'not_allowed', 'That step is not allowed. Orders go paid, packed, shipped, delivered.');
+    const courier = to === 'shipped' ? cleanTrack(body.courier, 'The courier') : null;
+    const tracking = to === 'shipped' ? cleanTrack(body.trackingNumber, 'The tracking number') : null;
+    const rows = await query(
+      `WITH u AS (UPDATE medico_orders SET status = $2::varchar, courier = COALESCE($4::varchar, courier), tracking_number = COALESCE($5::varchar, tracking_number), updated_at = now()
+                   WHERE id = $1 AND status = $3 RETURNING id),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                  SELECT $6, 'order_status', 'order', id, jsonb_build_object('from', $3::text, 'to', $2::text) FROM u)
+       SELECT id FROM u`, [id, to, from, courier, tracking, who]);
+    if (rows.length) return { status: to };
+    const [cur] = await query(`SELECT status FROM medico_orders WHERE id = $1`, [id]);
+    if (!cur) throw fail(404, 'not_found', 'Order not found.');
+    throw fail(409, 'status_changed', `This order is now "${cur.status}", so it cannot move to "${to}". Reload and check.`, { status: cur.status });
+  }
+
+  if (action === 'invoice') {
+    const inv = text(body.invoiceNumber, 40);
+    if (!/^[A-Za-z0-9][A-Za-z0-9/._-]{0,39}$/.test(inv)) throw fail(400, 'bad_invoice', 'The invoice number can use letters, numbers and / . _ - only.');
+    const rows = await query(
+      `WITH u AS (UPDATE medico_orders SET invoice_number = $2, updated_at = now()
+                   WHERE id = $1 AND status IN ('paid','packed','shipped','delivered','refund_due','refunded')
+                     AND NOT EXISTS (SELECT 1 FROM medico_orders x WHERE x.invoice_number = $2 AND x.id <> $1) RETURNING id),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                  SELECT $3, 'order_invoice', 'order', id, jsonb_build_object('invoice', $2::text) FROM u)
+       SELECT id FROM u`, [id, inv, who]);
+    if (rows.length) return { invoice_number: inv };
+    const [cur] = await query(`SELECT status FROM medico_orders WHERE id = $1`, [id]);
+    if (!cur) throw fail(404, 'not_found', 'Order not found.');
+    if (['pending_payment', 'cancelled', 'expired'].includes(cur.status)) throw fail(409, 'not_paid', 'Only a paid order can have an invoice number.');
+    throw fail(409, 'invoice_used', 'That invoice number is already on another order.');
+  }
+
+  if (action === 'note' || action === 'ack') {
+    // Append only: the internal ip= line and the alert lines are never rewritten.
+    let line;
+    if (action === 'note') {
+      const t = text(body.note, 500);
+      if (!t) throw fail(400, 'bad_note', 'Please type a note.');
+      line = `staff: ${t}`;
+    } else {
+      const [cur] = await query(`SELECT notes FROM medico_orders WHERE id = $1`, [id]);
+      if (!cur) throw fail(404, 'not_found', 'Order not found.');
+      line = `ack: ${parseNotes(cur.notes).alerts.length}`;
+    }
+    const rows = await query(
+      `WITH u AS (UPDATE medico_orders SET notes = COALESCE(notes || E'\\n', '') || $2, updated_at = now() WHERE id = $1 RETURNING id),
+            a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                  SELECT $3, $4, 'order', id, '{}'::jsonb FROM u)
+       SELECT id FROM u`, [id, line, who, action === 'note' ? 'order_note' : 'order_ack']);
+    if (!rows.length) throw fail(404, 'not_found', 'Order not found.');
+    return { ok: true };
+  }
+
+  if (action === 'cancel') {
+    const [o] = await query(`SELECT id, status, razorpay_order_id FROM medico_orders WHERE id = $1`, [id]);
+    if (!o) throw fail(404, 'not_found', 'Order not found.');
+    if (o.status !== 'pending_payment') throw fail(409, 'status_changed', `Only an unpaid order can be cancelled. This one is "${o.status}".`, { status: o.status });
+    if (o.razorpay_order_id) {
+      // Never give the stock back until Razorpay confirms there is no money on this order.
+      if (!razorpay.configured()) throw fail(503, 'razorpay_unreachable', 'Razorpay is not set up here, so it cannot be checked for a payment. Try again later.');
+      let payments;
+      try { payments = await razorpay.client().fetchOrderPayments(o.razorpay_order_id); } catch { throw fail(503, 'razorpay_unreachable', 'Razorpay could not be reached, so it cannot be checked for a payment. Try again in a minute.'); }
+      const captured = payments.find((p) => p.status === 'captured');
+      if (captured) {
+        await shopOrders.applyPayment({ razorpayOrderId: o.razorpay_order_id, payment: captured });
+        throw fail(409, 'already_paid', 'Razorpay shows a payment on this order, so it was marked paid instead of cancelled.');
+      }
+      if (payments.some((p) => p.status === 'authorized')) throw fail(409, 'payment_pending', 'A payment on this order is still being confirmed. Wait for Razorpay, then check again.');
+    }
+    if (!(await shopOrders.releaseHold(id, 'cancelled'))) {
+      const [cur] = await query(`SELECT status FROM medico_orders WHERE id = $1`, [id]);
+      throw fail(409, 'status_changed', `This order is now "${cur ? cur.status : 'gone'}", so it was not cancelled.`, { status: cur && cur.status });
+    }
+    await audit(who, 'order_cancel', 'order', id, { from: 'pending_payment' });
+    return { status: 'cancelled' };
+  }
+  throw fail(400, 'bad_action', 'Unknown order action.');
+}
+
+// ---------------------------------------------------------------- CSV export
+
+/** A cell that starts with = + - @ tab or CR would run as a formula in Excel: prefix it with an apostrophe. */
+function csvCell(v) {
+  if (v === null || v === undefined) return '';
+  let s = typeof v === 'number' ? String(v) : String(v);
+  if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+const csvRow = (cells) => cells.map(csvCell).join(',');
+const rupees = (paise) => (paise === null || paise === undefined ? '' : (Number(paise) / 100).toFixed(2));
+const MAX_EXPORT_ROWS = 20000;
+
+async function exportCsv({ from, to, kind }, actor) {
+  if (!isDate(from) || !isDate(to)) throw fail(400, 'bad_dates', 'Choose a start and an end date.');
+  if (to < from) throw fail(400, 'bad_dates', 'The end date must be on or after the start date.');
+  if ((Date.parse(to) - Date.parse(from)) / 86400000 > 366) throw fail(400, 'bad_dates', 'Choose a range of one year or less.');
+  const itemised = kind === 'items';
+  const range = `o.paid_at IS NOT NULL AND o.paid_at >= ($1::date)::timestamp AT TIME ZONE 'Asia/Kolkata' AND o.paid_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')`;
+  const ist = (col) => `to_char(${col} AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI')`;
+  let header; let lines;
+  if (itemised) {
+    const rows = await query(
+      `SELECT o.id, o.invoice_number, ${ist('o.paid_at')} AS paid_at, o.status, o.buyer_gstin, o.state, i.sku, i.title, i.hsn, i.gst_rate, i.qty, i.unit_price_paise
+         FROM medico_orders o JOIN medico_order_items i ON i.order_id = o.id WHERE ${range} ORDER BY o.paid_at, o.id, i.id LIMIT ${MAX_EXPORT_ROWS + 1}`, [from, to]);
+    header = ['Order', 'Invoice', 'Paid (IST)', 'Status', 'Buyer GSTIN', 'State', 'SKU', 'Item', 'HSN', 'GST rate %', 'Qty', 'Unit price incl GST', 'Line total incl GST', 'Taxable value', 'GST amount'];
+    lines = rows.map((r) => {
+      const line = r.unit_price_paise * r.qty;
+      const rate = r.gst_rate === null ? null : Number(r.gst_rate);
+      const taxable = rate === null ? null : Math.round((line * 100) / (100 + rate));
+      return [r.id, r.invoice_number, r.paid_at, r.status, r.buyer_gstin, r.state, r.sku, r.title, r.hsn, rate, r.qty, rupees(r.unit_price_paise), rupees(line), rupees(taxable), rupees(taxable === null ? null : line - taxable)];
+    });
+  } else {
+    const rows = await query(
+      `SELECT o.id, o.invoice_number, ${ist('o.paid_at')} AS paid_at, o.status, o.buyer_name, o.buyer_gstin, o.state, o.pincode, o.subtotal_paise, o.delivery_paise, o.total_paise,
+              o.courier, o.tracking_number,
+              (SELECT COALESCE(sum(refunded_paise), 0)::int FROM medico_payments p WHERE p.order_id = o.id) AS refunded_paise,
+              (SELECT string_agg(razorpay_payment_id, ' ' ORDER BY id) FROM medico_payments p WHERE p.order_id = o.id AND p.status IN ('captured', 'refunded')) AS payment_ids
+         FROM medico_orders o WHERE ${range} ORDER BY o.paid_at, o.id LIMIT ${MAX_EXPORT_ROWS + 1}`, [from, to]);
+    header = ['Order', 'Invoice', 'Paid (IST)', 'Status', 'Buyer name', 'Buyer GSTIN', 'State', 'PIN code', 'Subtotal', 'Delivery', 'Total', 'Refunded', 'Payment id', 'Courier', 'Tracking'];
+    lines = rows.map((r) => [r.id, r.invoice_number, r.paid_at, r.status, r.buyer_name, r.buyer_gstin, r.state, r.pincode, rupees(r.subtotal_paise), rupees(r.delivery_paise), rupees(r.total_paise), rupees(r.refunded_paise), r.payment_ids, r.courier, r.tracking_number]);
+  }
+  if (lines.length > MAX_EXPORT_ROWS) throw fail(413, 'too_many_rows', 'That range has too many rows. Choose a shorter range.');
+  await audit(actor, 'export_orders', 'export', null, { from, to, kind: itemised ? 'items' : 'orders', rows: lines.length });
+  return { csv: `\uFEFF${[csvRow(header), ...lines.map(csvRow)].join('\r\n')}\r\n`, filename: `${itemised ? 'order-items' : 'orders'}-${from}_to_${to}.csv`, rows: lines.length };
+}
+
+// ---------------------------------------------------------------- rentals
+
+async function listRentals({ status, q, page } = {}) {
+  const where = [];
+  const params = [];
+  if (RENTAL_STATUSES.includes(status)) { params.push(status); where.push(`r.status = $${params.length}`); }
+  const term = str(q, 80);
+  if (term) {
+    params.push(`%${likeEscape(term)}%`);
+    const parts = [`r.buyer_name ILIKE $${params.length}`, `p.title ILIKE $${params.length}`, `r.id ILIKE $${params.length}`];
+    const digits = term.replace(/\D/g, '');
+    if (digits.length >= 4) { params.push(`%${digits}%`); parts.push(`r.buyer_phone LIKE $${params.length}`); }
+    where.push(`(${parts.join(' OR ')})`);
+  }
+  const pg = Math.max(1, Math.floor(Number(page)) || 1);
+  params.push(PAGE_SIZE, (pg - 1) * PAGE_SIZE);
+  const rows = await query(
+    `SELECT r.id, r.status, r.product_id, p.title AS product_title, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date,
+            r.qty, r.buyer_name, r.buyer_phone, r.rent_paise, r.deposit_paise, r.created_at, count(*) OVER ()::int AS total
+       FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY CASE r.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 WHEN 'out' THEN 2 ELSE 3 END, r.from_date, r.created_at LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+  return { rentals: rows.map(({ total, ...r }) => r), total: rows[0] ? rows[0].total : 0, page: pg, pageSize: PAGE_SIZE };
+}
+
+async function getRental(id) {
+  const [r] = await query(
+    `SELECT r.id, r.status, r.product_id, p.title AS product_title, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date, r.qty,
+            r.buyer_name, r.buyer_phone, r.buyer_email, r.rent_paise, r.deposit_paise, r.id_type, r.id_last4, r.handover_condition, r.return_condition,
+            to_char(r.returned_on, 'YYYY-MM-DD') AS returned_on, r.late_fee_paise, r.damage_paise, r.created_at
+       FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id WHERE r.id = $1`, [str(id, 40)]);
+  if (!r) throw fail(404, 'not_found', 'Rental not found.');
+  const deductions = r.late_fee_paise + r.damage_paise;
+  return { rental: { ...r, depositToReturnPaise: Math.max(0, r.deposit_paise - deductions), extraDuePaise: Math.max(0, deductions - r.deposit_paise) }, idTypes: ID_TYPES };
+}
+
+/** Day calendar of units out or booked, per rentable product. */
+async function rentalCalendar({ from, days } = {}) {
+  const start = isDate(from) ? from : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  const n = Math.min(62, Math.max(1, Math.floor(Number(days)) || 31));
+  const rows = await query(
+    `SELECT to_char(d::date, 'YYYY-MM-DD') AS day, p.id AS product_id, p.title, COALESCE(p.rental_units, 0) AS units,
+            COALESCE(sum(r.qty) FILTER (WHERE r.status = 'out'), 0)::int AS out_qty,
+            COALESCE(sum(r.qty) FILTER (WHERE r.status = 'confirmed'), 0)::int AS booked_qty
+       FROM generate_series($1::date, $1::date + ($2::int - 1), interval '1 day') d
+       CROSS JOIN medico_products p
+       LEFT JOIN medico_rental_requests r ON r.product_id = p.id AND r.status IN ('confirmed', 'out') AND r.from_date <= d::date AND r.to_date >= d::date
+      WHERE p.rental_enabled OR EXISTS (SELECT 1 FROM medico_rental_requests x WHERE x.product_id = p.id AND x.status IN ('confirmed', 'out'))
+      GROUP BY d, p.id, p.title, p.rental_units ORDER BY p.title, d`, [start, n]);
+  const products = new Map();
+  for (const r of rows) {
+    if (!products.has(r.product_id)) products.set(r.product_id, { id: r.product_id, title: r.title, units: r.units, days: [] });
+    products.get(r.product_id).days.push({ day: r.day, out: r.out_qty, booked: r.booked_qty });
+  }
+  return { from: start, days: n, products: [...products.values()] };
+}
+
+const moneyToPaise = (v, label) => {
+  if (v === undefined || v === null || v === '') return 0;
+  const s = String(v).trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) throw fail(400, 'bad_amount', `${label} must be an amount in rupees, 0 or more.`);
+  const p = rupeesToPaise(s);
+  if (p > 100000000) throw fail(400, 'bad_amount', `${label} is too large.`);
+  return p;
+};
+
+async function changeRental(body, actor) {
+  const id = str(body.id, 40);
+  const who = str(actor, 200) || 'unknown';
+  if (!id) throw fail(400, 'bad_rental', 'Choose a rental.');
+  const stateError = async (verb) => {
+    const [cur] = await query(`SELECT status FROM medico_rental_requests WHERE id = $1`, [id]);
+    if (!cur) throw fail(404, 'not_found', 'Rental not found.');
+    throw fail(409, 'status_changed', `This rental is now "${cur.status}", so it cannot be ${verb}. Reload and check.`, { status: cur.status });
+  };
+  const step = (set, guard, action, from, to, params) => query(
+    `WITH u AS (UPDATE medico_rental_requests SET ${set}, updated_at = now() WHERE id = $1 AND ${guard} RETURNING id),
+          a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+                SELECT $2, '${action}', 'rental', id, '{"from":"${from}","to":"${to}"}'::jsonb FROM u)
+     SELECT id FROM u`, params);
+
+  if (body.action === 'confirm') {
+    if (!(await shopRental.confirmRental(id))) {
+      const [cur] = await query(`SELECT status FROM medico_rental_requests WHERE id = $1`, [id]);
+      if (!cur) throw fail(404, 'not_found', 'Rental not found.');
+      if (cur.status !== 'requested') throw fail(409, 'status_changed', `This rental is now "${cur.status}", so it cannot be confirmed.`, { status: cur.status });
+      throw fail(409, 'no_availability', 'Not enough units are free on every day of this booking. Check the calendar.');
+    }
+    await audit(who, 'rental_confirm', 'rental', id, { from: 'requested', to: 'confirmed' });
+    return { status: 'confirmed' };
+  }
+  if (body.action === 'handover') {
+    const idType = ID_TYPES.includes(body.idType) ? body.idType : null;
+    const last4 = String(body.idLast4 || '').trim();
+    if (!idType) throw fail(400, 'bad_id', 'Choose the type of ID that was checked.');
+    if (!/^[A-Za-z0-9]{4}$/.test(last4)) throw fail(400, 'bad_id', 'Type only the LAST 4 characters of the ID number. Never the full number.');
+    const cond = text(body.condition, 1000);
+    if (cond.length < 3) throw fail(400, 'condition_required', 'Please describe the condition of the equipment at handover.');
+    const rows = await step(`status = 'out', id_type = $3, id_last4 = $4, handover_condition = $5`, `status = 'confirmed'`, 'rental_handover', 'confirmed', 'out', [id, who, idType, last4, cond]);
+    if (!rows.length) await stateError('handed over');
+    return { status: 'out' };
+  }
+  if (body.action === 'return') {
+    const cond = text(body.condition, 1000);
+    if (cond.length < 3) throw fail(400, 'condition_required', 'Please describe the condition of the equipment when it came back.');
+    const late = moneyToPaise(body.lateFee, 'The late fee');
+    const damage = moneyToPaise(body.damage, 'The damage charge');
+    const on = body.returnedOn ? body.returnedOn : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+    if (!isDate(on)) throw fail(400, 'bad_dates', 'Choose the date it was returned.');
+    const rows = await step(`status = 'returned', return_condition = $3, returned_on = $4::date, late_fee_paise = $5, damage_paise = $6`, `status = 'out'`, 'rental_return', 'out', 'returned', [id, who, cond, on, late, damage]);
+    if (!rows.length) await stateError('returned');
+    return { status: 'returned' };
+  }
+  if (body.action === 'cancel') {
+    const rows = await step(`status = 'cancelled'`, `status IN ('requested','confirmed')`, 'rental_cancel', 'open', 'cancelled', [id, who]);
+    if (!rows.length) await stateError('cancelled');
+    return { status: 'cancelled' };
+  }
+  throw fail(400, 'bad_action', 'Unknown rental action.');
+}
+
+// ---------------------------------------------------------------- shop settings
+
+const SHOP_KEYS = ['shop_open', 'shop_delivery_charge', 'shop_free_delivery_above', 'shop_pincodes', 'shop_grievance_officer', 'shop_device_reg_no'];
+
+function cleanShopSettings(b) {
+  const out = {};
+  const has_ = (k) => Object.prototype.hasOwnProperty.call(b, k);
+  if (has_('shop_open')) {
+    if (typeof b.shop_open !== 'boolean') throw fail(400, 'bad_setting', 'The shop open switch must be on or off.');
+    out.shop_open = b.shop_open;
+  }
+  for (const [k, label] of [['shop_delivery_charge', 'The delivery charge'], ['shop_free_delivery_above', 'The free delivery amount']]) {
+    if (!has_(k)) continue;
+    const v = b[k];
+    const n = typeof v === 'number' ? v : (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN);
+    if (!Number.isFinite(n)) throw fail(400, 'bad_setting', `${label} must be an amount in rupees.`);
+    if (n < 0) throw fail(400, 'bad_setting', `${label} cannot be negative.`);
+    if (n > 100000) throw fail(400, 'bad_setting', `${label} is too large.`);
+    out[k] = Math.round(n * 100) / 100;
+  }
+  if (has_('shop_pincodes')) {
+    const list = Array.isArray(b.shop_pincodes) ? b.shop_pincodes : typeof b.shop_pincodes === 'string' ? b.shop_pincodes.split(/[\s,;]+/) : null;
+    if (!list) throw fail(400, 'bad_setting', 'PIN codes must be a list.');
+    const pins = list.map((p) => String(p).trim()).filter(Boolean);
+    const bad = pins.filter((p) => !validPincode(p));
+    if (bad.length) throw fail(400, 'bad_pincode', `These are not valid 6-digit PIN codes: ${bad.slice(0, 5).map((p) => noControl(p).slice(0, 12)).join(', ')}${bad.length > 5 ? ' and more' : ''}.`);
+    if (pins.length > 5000) throw fail(400, 'bad_setting', 'That is too many PIN codes.');
+    out.shop_pincodes = [...new Set(pins)].sort();
+  }
+  if (has_('shop_grievance_officer')) out.shop_grievance_officer = text(b.shop_grievance_officer, 300);
+  if (has_('shop_device_reg_no')) out.shop_device_reg_no = text(b.shop_device_reg_no, 100);
+  return out;
+}
+
+async function saveShopSettings(b, actor) {
+  const patch = cleanShopSettings(b);
+  const before = await getSettings();
+  await saveSettings(patch);
+  const changed = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (JSON.stringify(before[k]) === JSON.stringify(v)) continue;
+    changed[k] = k === 'shop_pincodes' ? { count: v.length } : k === 'shop_grievance_officer' || k === 'shop_device_reg_no' ? 'changed' : [before[k], v];
+  }
+  if (Object.keys(changed).length) await audit(actor, 'settings_edit', 'settings', 'shop', { changed });
+  return pickShop(await getSettings());
+}
+
+const pickShop = (s) => Object.fromEntries(SHOP_KEYS.map((k) => [k, s[k]]));
+async function getShopSettings() { return pickShop(await getSettings()); }
+
+async function recentAudit({ type, limit } = {}) {
+  const n = Math.min(300, Math.max(1, Number(limit) || 100));
+  return query(`SELECT id, created_at, actor, action, target_type, target_id, detail FROM medico_admin_audit ${type ? 'WHERE target_type = $2' : ''} ORDER BY id DESC LIMIT $1`, type ? [n, str(type, 30)] : [n]);
+}
+
+module.exports = {
+  saleMissing, rentalMissing, cleanShopFields, checkSwitches, productAudit, auditStatement, audit,
+  listShopProducts, getShopProduct, checkDraft, deleteOrHideProduct,
+  changeStock, stockOverview, stockMoves,
+  listOrders, ordersNeedingAction, getOrder, changeOrder, parseNotes,
+  exportCsv, csvCell,
+  listRentals, getRental, rentalCalendar, changeRental,
+  cleanShopSettings, saveShopSettings, getShopSettings, SHOP_KEYS, recentAudit,
+  LOW_STOCK, ORDER_STATUSES, RENTAL_STATUSES, ID_TYPES, fail,
+};

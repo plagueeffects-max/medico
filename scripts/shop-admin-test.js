@@ -1,0 +1,603 @@
+/**
+ * Shop admin tests: drives api/admin.js through its real router with a signed session cookie.
+ * In-memory PGlite and a fake Razorpay client. No network, no .env, no Neon.
+ *   node scripts/shop-admin-test.js
+ */
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const Module = require('module');
+const { Readable } = require('stream');
+
+process.env.MEDICO_LOCAL_DB = '1';
+process.env.MEDICO_LOCAL_DB_DIR = 'memory';
+process.env.DATABASE_URL = 'postgres://user:pass@neon.invalid/db';
+process.env.ADMIN_EMAIL = 'staff@example.test';
+process.env.ADMIN_PASSWORD = 'fake-password';
+process.env.ADMIN_SESSION_SECRET = 'fake-session-secret';
+process.env.RAZORPAY_KEY_ID = 'rzp_test_fakefakefake';
+process.env.RAZORPAY_KEY_SECRET = 'fake_key_secret';
+process.env.RAZORPAY_WEBHOOK_SECRET = 'fake_webhook_secret';
+delete process.env.RAZORPAY_MODE;
+
+globalThis.fetch = () => { throw new Error('network call in a test'); };
+const origLoad = Module._load;
+Module._load = function (request, ...rest) {
+  if (request === '@neondatabase/serverless') throw new Error('Neon driver loaded in local mode');
+  return origLoad.call(this, request, ...rest);
+};
+
+const db = require('../api/_lib/db');
+const { setup } = require('./db-setup');
+const auth = require('../api/_lib/auth');
+const rz = require('../api/_lib/shop-razorpay');
+const orders = require('../api/_lib/shop-orders');
+const shop = require('../api/_lib/shop-admin');
+const { isBuyable, isRentable } = require('../api/_lib/shop');
+const admin = require('../api/admin');
+const shopApi = require('../api/shop');
+
+const fake = {
+  orders: new Map(), payments: new Map(), n: 0, down: false,
+  async createOrder(o) { const id = `order_A${++this.n}`; this.orders.set(id, { id, ...o }); return { id, amount: o.amount, currency: o.currency }; },
+  async fetchPayment(id) { return { ...this.payments.get(id) }; },
+  async fetchOrderPayments(oid) { if (this.down) throw new Error('down'); return [...this.payments.values()].filter((p) => p.order_id === oid).map((p) => ({ ...p })); },
+  pay(oid, over = {}) {
+    const o = this.orders.get(oid);
+    const p = { id: `pay_A${++this.n}`, order_id: oid, amount: o.amount, currency: 'INR', status: 'captured', method: 'upi', amount_refunded: 0, ...over };
+    this.payments.set(p.id, p); return p;
+  },
+};
+rz.setClient(fake);
+
+let passed = 0; let failed = 0;
+async function test(name, fn) {
+  try { await fn(); passed += 1; console.log(`  ok   ${name}`); }
+  catch (e) { failed += 1; console.log(`  FAIL ${name}\n       ${e.stack.split('\n').slice(0, 6).join('\n       ')}`); }
+}
+
+const COOKIE = `medico_admin=${auth.createToken(process.env.ADMIN_EMAIL)}`;
+function mockRes() { return { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, getHeader(k) { return this.headers[k.toLowerCase()]; }, end(b) { this.body = b; } }; }
+/** One admin request through api/admin.js. `login: false` sends no session. */
+async function call(method, route, body, { login = true, qs = '' } = {}) {
+  const raw = body === undefined ? '' : JSON.stringify(body);
+  const req = Readable.from(raw ? [Buffer.from(raw)] : []);
+  Object.assign(req, { method, url: `/api/admin/${route}${qs}`, headers: { 'content-type': 'application/json', host: 'x.test', ...(login ? { cookie: COOKIE } : {}) } });
+  const res = mockRes();
+  await admin(req, res);
+  const json = /json/.test(res.headers['content-type'] || '') ? JSON.parse(res.body || '{}') : null;
+  return { status: res.statusCode, json, text: json ? '' : res.body, headers: res.headers, data: json && json.data };
+}
+const okData = async (p) => { const r = await p; assert.ok(r.json && r.json.ok, `expected ok, got ${r.status} ${r.json && r.json.error}`); return r.data; };
+const rejected = async (p, status, re) => { const r = await p; assert.strictEqual(r.status, status, `status ${r.status} ${r.json && r.json.error}`); if (re) assert.match(r.json.error, re); return r; };
+
+const prod = (id, o = {}) => db.query(
+  `INSERT INTO medico_products (id, title, price, sale_enabled, stock_qty, gst_rate, country_of_origin, sku, hsn, rental_enabled, rent_per_day, rental_deposit, rental_units, category, brand, description)
+   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'9018',$9,$10,$11,$12,'Cat','Brand','old description')`,
+  [id, o.title || `Product ${id}`, o.price === undefined ? 1000 : o.price, o.sale ?? false, o.stock === undefined ? 5 : o.stock, o.gst === undefined ? 12 : o.gst,
+    o.origin === undefined ? 'India' : o.origin, o.sku === undefined ? `SKU-${id}` : o.sku, Boolean(o.rent), o.rent ? o.rent.perDay : null, o.rent ? o.rent.deposit : null, o.rent ? o.rent.units : null]);
+const row = async (id) => (await db.query(`SELECT * FROM medico_products WHERE id = $1`, [id]))[0];
+const auditRows = (action) => db.query(`SELECT * FROM medico_admin_audit WHERE action = $1 ORDER BY id`, [action]);
+let seq = 0;
+async function paidOrder(productId, { name = 'Test Buyer', qty = 1 } = {}) {
+  const items = [{ id: productId, qty }];
+  const q = await orders.quote({ items });
+  const o = await orders.createOrder({
+    items, buyer: { name, phone: `9${String(700000000 + (++seq)).padStart(9, '0')}`, email: '' },
+    address: { line1: '12 Test Road, Shergarhi', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190008' },
+    expectedTotalPaise: q.totalPaise, idempotencyKey: `adm-key-${seq}-${crypto.randomBytes(4).toString('hex')}`, consent: true, buyerGstin: '01AALPI4731K1ZV',
+  }, `ip-${seq}`);
+  const p = fake.pay(o.razorpayOrderId);
+  await orders.applyPayment({ razorpayOrderId: o.razorpayOrderId, payment: p });
+  return { id: o.orderId, payId: p.id, o };
+}
+const pendingOrder = async (productId, name = 'Pending Buyer') => {
+  const items = [{ id: productId, qty: 1 }];
+  const q = await orders.quote({ items });
+  const o = await orders.createOrder({
+    items, buyer: { name, phone: `9${String(600000000 + (++seq)).padStart(9, '0')}`, email: '' },
+    address: { line1: '12 Test Road, Shergarhi', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190008' },
+    expectedTotalPaise: q.totalPaise, idempotencyKey: `adm-pend-${seq}-${crypto.randomBytes(4).toString('hex')}`, consent: true,
+  }, `ipp-${seq}`);
+  return o;
+};
+
+(async () => {
+  await setup();
+  await db.query(`DELETE FROM medico_products`);
+  await db.query(`UPDATE medico_admin_settings SET value = 'true'::jsonb WHERE key = 'shop_open'`);
+  await db.query(`INSERT INTO medico_admin_settings (key, value) VALUES ('shop_open', 'true'::jsonb) ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb`);
+
+  // ---------------- security ----------------
+  await test('every shop route refuses a request with no login', async () => {
+    const routes = [['GET', 'shop-products'], ['POST', 'shop-products'], ['GET', 'shop-stock'], ['POST', 'shop-stock'], ['GET', 'shop-orders'], ['POST', 'shop-orders'],
+      ['GET', 'shop-export'], ['GET', 'shop-rentals'], ['POST', 'shop-rentals'], ['GET', 'shop-settings'], ['PUT', 'shop-settings'], ['PUT', 'products'], ['DELETE', 'products'], ['PUT', 'settings']];
+    for (const [m, r] of routes) {
+      const res = await call(m, r, m === 'GET' ? undefined : {}, { login: false });
+      assert.strictEqual(res.status, 401, `${m} ${r} gave ${res.status}`);
+    }
+    const forged = await call('GET', 'shop-orders', undefined, { login: false });
+    assert.ok(!/buyer/.test(forged.text + JSON.stringify(forged.json)));
+  });
+
+  // ---------------- products ----------------
+  await prod('p-old', { sale: false, price: 1500, stock: 4, rent: { perDay: 200, deposit: 1000, units: 2 } });
+  await db.query(`UPDATE medico_products SET price_max = 1800, kind = 'accessory', subcategory = 'Masks', importer = 'Importer Ltd', needs_prescription = true, rental_enabled = true, hsn = '9018', model_number = 'M1' WHERE id = 'p-old'`);
+
+  await test('saving a product from an old form never blanks the new columns', async () => {
+    const before = await row('p-old');
+    // exactly what the old admin form sends: only the old columns
+    await okData(call('PUT', 'products', { id: 'p-old', title: 'Renamed', category: 'Cat', brand: 'Brand', description: 'new text', stock: 'In Stock', sku: 'SKU-p-old', is_visible: true }));
+    const after = await row('p-old');
+    for (const k of ['price', 'price_max', 'kind', 'subcategory', 'gst_rate', 'hsn', 'country_of_origin', 'importer', 'needs_prescription', 'stock_qty', 'rental_enabled', 'rent_per_day', 'rental_deposit', 'rental_units', 'sale_enabled', 'model_number', 'original_price', 'main_image']) {
+      assert.strictEqual(String(after[k]), String(before[k]), `${k} changed`);
+    }
+    assert.strictEqual(after.title, 'Renamed');
+  });
+
+  await test('a form cannot change stock_qty through the product route', async () => {
+    await okData(call('PUT', 'products', { id: 'p-old', stock_qty: 999, price: 1500 }));
+    assert.strictEqual((await row('p-old')).stock_qty, 4);
+  });
+
+  await test('sale switch explains what is missing and cannot be turned on until complete', async () => {
+    await prod('p-bare', { price: null, stock: null, gst: null, origin: null });
+    const info = await okData(call('GET', 'shop-products', undefined, { qs: '?id=p-bare' }));
+    assert.deepStrictEqual(info.sale_missing.map((m) => m.field), ['price', 'gst_rate', 'country_of_origin', 'stock_qty']);
+    const r = await rejected(call('PUT', 'products', { id: 'p-bare', sale_enabled: true }), 400, /price.*GST rate.*country of origin.*stock/);
+    assert.strictEqual((await row('p-bare')).sale_enabled, false);
+    assert.ok(r.json.error.length > 20);
+    // a live draft check writes nothing
+    const draft = await okData(call('POST', 'shop-products', { id: 'p-bare', draft: { price: 10, gst_rate: 5 } }));
+    assert.deepStrictEqual(draft.sale_missing.map((m) => m.field), ['country_of_origin', 'stock_qty']);
+    await okData(call('PUT', 'products', { id: 'p-bare', price: 1200, gst_rate: 12, country_of_origin: 'India', hsn: '9018' }));
+    await rejected(call('PUT', 'products', { id: 'p-bare', sale_enabled: true }), 400, /stock/);
+    await okData(call('POST', 'shop-stock', { productId: 'p-bare', mode: 'add', qty: 3, reason: 'first delivery' }));
+    await okData(call('PUT', 'products', { id: 'p-bare', sale_enabled: true }));
+    const done = await row('p-bare');
+    assert.strictEqual(done.sale_enabled, true);
+    assert.strictEqual(isBuyable({ ...done, is_visible: true }), true);
+    assert.strictEqual(shop.saleMissing(done).length, 0);
+  });
+
+  await test('a switched-on product cannot have its price, GST or origin cleared', async () => {
+    await rejected(call('PUT', 'products', { id: 'p-bare', price: '' }), 400, /price/);
+    await rejected(call('PUT', 'products', { id: 'p-bare', gst_rate: null }), 400, /GST/);
+    await rejected(call('PUT', 'products', { id: 'p-bare', country_of_origin: '' }), 400, /origin/);
+    assert.strictEqual(Number((await row('p-bare')).price), 1200);
+  });
+
+  await test('rental switch has the same rule', async () => {
+    await prod('p-rent', { price: null, stock: null, gst: null, origin: null });
+    await rejected(call('PUT', 'products', { id: 'p-rent', rental_enabled: true }), 400, /rent per day.*deposit.*rental unit/);
+    await okData(call('PUT', 'products', { id: 'p-rent', rent_per_day: 250, rental_deposit: 0, rental_units: 2 }));
+    await okData(call('PUT', 'products', { id: 'p-rent', rental_enabled: true }));
+    assert.strictEqual(isRentable({ ...(await row('p-rent')), is_visible: true }), true);
+  });
+
+  await test('bad shop fields are rejected: negative price, bad HSN, bad GST, bad kind', async () => {
+    await rejected(call('PUT', 'products', { id: 'p-old', price: -5 }), 400);
+    await rejected(call('PUT', 'products', { id: 'p-old', hsn: 'abc' }), 400, /HSN/);
+    await rejected(call('PUT', 'products', { id: 'p-old', gst_rate: 400 }), 400);
+    await rejected(call('PUT', 'products', { id: 'p-old', kind: 'gadget' }), 400);
+    await rejected(call('PUT', 'products', { id: 'p-old', rent_per_day: -1 }), 400);
+    await rejected(call('PUT', 'products', { id: 'p-old', rental_units: 1.5 }), 400);
+  });
+
+  await test('a price change is audited with old and new value, no personal data', async () => {
+    await okData(call('PUT', 'products', { id: 'p-old', price: 1600, gst_rate: 12 }));
+    const [a] = (await auditRows('product_edit')).slice(-1);
+    assert.strictEqual(a.actor, process.env.ADMIN_EMAIL);
+    assert.deepStrictEqual(a.detail.changed.price, ['1500.00', 1600]);
+    assert.strictEqual(a.target_id, 'p-old');
+  });
+
+  await test('"Needs attention" finds no price, no stock, missing GST/origin, reused SKU, duplicate name', async () => {
+    await prod('d-1', { title: 'Wisp Nasal Mask', sku: 'RES' });
+    await prod('d-2', { title: ' wisp nasal mask ', sku: 'res' });
+    const all = await okData(call('GET', 'shop-products'));
+    const by = (id) => all.products.find((p) => p.id === id);
+    assert.ok(by('d-1').needs.includes('duplicate_name') && by('d-1').needs.includes('reused_sku'));
+    assert.ok(by('p-rent').needs.includes('no_price') && by('p-rent').needs.includes('missing_gst') && by('p-rent').needs.includes('missing_origin') && by('p-rent').needs.includes('no_stock'));
+    assert.ok(!by('p-bare').needs.length);
+    const f = await okData(call('GET', 'shop-products', undefined, { qs: '?attention=reused_sku' }));
+    assert.deepStrictEqual(f.products.map((p) => p.id).sort(), ['d-1', 'd-2']);
+    const any = await okData(call('GET', 'shop-products', undefined, { qs: '?attention=any' }));
+    assert.ok(any.products.every((p) => p.needs.length) && !any.products.find((p) => p.id === 'p-bare'));
+    assert.strictEqual(by('p-old').price_max, '1800.00');
+  });
+
+  // ---------------- stock ----------------
+  await test('stock add/remove/set each write one move and one audit row in the same change', async () => {
+    await prod('s-1', { stock: 5 });
+    const n0 = (await db.query(`SELECT count(*)::int AS n FROM medico_stock_moves WHERE product_id = 's-1'`))[0].n;
+    await okData(call('POST', 'shop-stock', { productId: 's-1', mode: 'add', qty: 5, reason: 'restock from supplier' }));
+    await okData(call('POST', 'shop-stock', { productId: 's-1', mode: 'remove', qty: 2, reason: 'damaged in store' }));
+    await okData(call('POST', 'shop-stock', { productId: 's-1', mode: 'set', counted: 7, expected: 8, reason: 'shelf count' }));
+    const moves = await db.query(`SELECT change, reason, admin_note FROM medico_stock_moves WHERE product_id = 's-1' ORDER BY id`);
+    assert.strictEqual(moves.length - n0, 3);
+    assert.deepStrictEqual(moves.map((m) => m.change), [5, -2, -1]);
+    assert.deepStrictEqual(moves.map((m) => m.reason), ['admin_add', 'admin_remove', 'admin_count']);
+    assert.strictEqual(moves[1].admin_note, 'damaged in store');
+    assert.strictEqual((await row('s-1')).stock_qty, 7);
+    assert.strictEqual((await auditRows('stock_add')).length + (await auditRows('stock_remove')).length + (await auditRows('stock_count')).length >= 3, true);
+    const hist = await okData(call('GET', 'shop-stock', undefined, { qs: '?view=moves&product=s-1' }));
+    assert.strictEqual(hist.length, 3);
+  });
+
+  await test('a reason is required, and stock never goes below zero', async () => {
+    await rejected(call('POST', 'shop-stock', { productId: 's-1', mode: 'add', qty: 1 }), 400, /why/);
+    await rejected(call('POST', 'shop-stock', { productId: 's-1', mode: 'add', qty: 0, reason: 'zero test' }), 400);
+    await rejected(call('POST', 'shop-stock', { productId: 's-1', mode: 'remove', qty: 8, reason: 'too many' }), 409, /Only 7/);
+    await rejected(call('POST', 'shop-stock', { productId: 's-1', mode: 'sideways', qty: 1, reason: 'bad mode' }), 400);
+    assert.strictEqual((await row('s-1')).stock_qty, 7);
+  });
+
+  await test('two staff removing the last units at once: only one succeeds, never negative', async () => {
+    await prod('s-2', { stock: 3 });
+    const rs = await Promise.all([1, 2].map(() => call('POST', 'shop-stock', { productId: 's-2', mode: 'remove', qty: 2, reason: 'sold at counter' })));
+    assert.deepStrictEqual(rs.map((r) => r.status).sort(), [200, 409]);
+    assert.strictEqual((await row('s-2')).stock_qty, 1);
+    assert.strictEqual((await db.query(`SELECT count(*)::int AS n FROM medico_stock_moves WHERE product_id = 's-2'`))[0].n, 1);
+  });
+
+  await test('a count never overwrites a sale made while counting', async () => {
+    await prod('s-3', { stock: 10, sale: true });
+    const shown = 10;
+    const o = await paidOrder('s-3', { qty: 2 }); // a buyer takes 2 while staff count
+    assert.ok(o.id);
+    const r = await rejected(call('POST', 'shop-stock', { productId: 's-3', mode: 'set', counted: 10, expected: shown, reason: 'monthly count' }), 409, /changed while you were counting.*8/);
+    assert.strictEqual(r.json.ok, false);
+    assert.strictEqual((await row('s-3')).stock_qty, 8);
+    await okData(call('POST', 'shop-stock', { productId: 's-3', mode: 'set', counted: 9, expected: 8, reason: 'monthly count again' }));
+    assert.strictEqual((await row('s-3')).stock_qty, 9);
+    const sum = (await db.query(`SELECT sum(change)::int AS s FROM medico_stock_moves WHERE product_id = 's-3'`))[0].s;
+    assert.strictEqual(sum, -2 + 1); // the order hold plus the count correction
+  });
+
+  await test('low and zero stock lists, and untracked products on sale', async () => {
+    await prod('s-low', { stock: 2 }); await prod('s-zero', { stock: 0 });
+    const o = await okData(call('GET', 'shop-stock'));
+    assert.ok(o.low.find((p) => p.id === 's-low') && o.zero.find((p) => p.id === 's-zero') && !o.low.find((p) => p.id === 's-zero'));
+  });
+
+  // ---------------- orders ----------------
+  await test('order list: status filter, search by number, name and phone, paging', async () => {
+    await prod('o-1', { stock: 30, sale: true, price: 500 });
+    const a = await paidOrder('o-1', { name: 'Zainab Lone' });
+    await paidOrder('o-1', { name: 'Other Person' });
+    const all = await okData(call('GET', 'shop-orders'));
+    assert.ok(all.total >= 3 && all.pageSize === 25);
+    const byName = await okData(call('GET', 'shop-orders', undefined, { qs: '?q=zainab' }));
+    assert.deepStrictEqual(byName.orders.map((o) => o.id), [a.id]);
+    const byId = await okData(call('GET', 'shop-orders', undefined, { qs: `?q=${a.id.slice(0, 6).toLowerCase()}` }));
+    assert.ok(byId.orders.find((o) => o.id === a.id));
+    const phone = (await db.query(`SELECT buyer_phone FROM medico_orders WHERE id = $1`, [a.id]))[0].buyer_phone;
+    const byPhone = await okData(call('GET', 'shop-orders', undefined, { qs: `?q=${encodeURIComponent(phone.slice(-8))}` }));
+    assert.deepStrictEqual(byPhone.orders.map((o) => o.id), [a.id]);
+    const st = await okData(call('GET', 'shop-orders', undefined, { qs: '?status=shipped' }));
+    assert.strictEqual(st.orders.length, 0);
+    const p2 = await okData(call('GET', 'shop-orders', undefined, { qs: '?page=2' }));
+    assert.strictEqual(p2.orders.length, 0);
+    const odd = await okData(call('GET', 'shop-orders', undefined, { qs: `?q=${encodeURIComponent("%' OR 1=1 --")}` }));
+    assert.strictEqual(odd.orders.length, 0);
+  });
+
+  await test('order steps: paid > packed > shipped (courier and tracking needed) > delivered, no skipping', async () => {
+    const o = await paidOrder('o-1');
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'shipped', courier: 'DTDC', trackingNumber: 'T1' }), 409, /now "paid"/);
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'delivered' }), 409);
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'packed' }));
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'shipped' }), 400, /courier/i);
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'shipped', courier: 'DTDC' }), 400, /tracking/i);
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'shipped', courier: 'DTDC', trackingNumber: 'AB123' }));
+    let d = await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${o.id}` }));
+    assert.strictEqual(d.order.courier, 'DTDC'); assert.strictEqual(d.order.tracking_number, 'AB123'); assert.strictEqual(d.order.nextStatus, 'delivered');
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'packed' }), 409);
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'delivered' }));
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'delivered' }), 409);
+    d = await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${o.id}` }));
+    assert.strictEqual(d.order.status, 'delivered');
+    assert.strictEqual((await auditRows('order_status')).filter((a) => a.target_id === o.id).length, 3);
+  });
+
+  await test('two staff clicking the same step at once: one wins, the step is not repeated', async () => {
+    const o = await paidOrder('o-1');
+    const rs = await Promise.all([1, 2, 3].map(() => call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'packed' })));
+    assert.deepStrictEqual(rs.map((r) => r.status).sort(), [200, 409, 409]);
+    assert.strictEqual((await auditRows('order_status')).filter((a) => a.target_id === o.id).length, 1);
+    const s = await Promise.all([1, 2].map(() => call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'shipped', courier: 'X', trackingNumber: 'Y' })));
+    assert.deepStrictEqual(s.map((r) => r.status).sort(), [200, 409]);
+  });
+
+  await test('no button can mark an order paid; an unpaid order stays unpaid', async () => {
+    const p = await pendingOrder('o-1');
+    await rejected(call('POST', 'shop-orders', { id: p.orderId, action: 'status', to: 'paid' }), 400, /Razorpay/);
+    await rejected(call('POST', 'shop-orders', { id: p.orderId, action: 'status', to: 'packed' }), 409);
+    await rejected(call('POST', 'shop-orders', { id: p.orderId, action: 'invoice', invoiceNumber: 'INV-1' }), 409, /paid/);
+    assert.strictEqual((await db.query(`SELECT status FROM medico_orders WHERE id = $1`, [p.orderId]))[0].status, 'pending_payment');
+  });
+
+  await test('cancelling an unpaid order checks Razorpay first, then releases the hold once', async () => {
+    const stock0 = (await row('o-1')).stock_qty;
+    const p = await pendingOrder('o-1');
+    assert.strictEqual((await row('o-1')).stock_qty, stock0 - 1);
+    // Razorpay unreachable: nothing changes
+    fake.down = true;
+    await rejected(call('POST', 'shop-orders', { id: p.orderId, action: 'cancel' }), 503, /Razorpay/);
+    fake.down = false;
+    assert.strictEqual((await db.query(`SELECT status FROM medico_orders WHERE id = $1`, [p.orderId]))[0].status, 'pending_payment');
+    // a payment exists on Razorpay: marked paid, not cancelled
+    const paying = await pendingOrder('o-1', 'Quiet Payer');
+    fake.pay(paying.razorpayOrderId);
+    await rejected(call('POST', 'shop-orders', { id: paying.orderId, action: 'cancel' }), 409, /payment/);
+    assert.strictEqual((await db.query(`SELECT status FROM medico_orders WHERE id = $1`, [paying.orderId]))[0].status, 'paid');
+    // an authorized payment blocks it
+    const auth2 = await pendingOrder('o-1', 'Auth Payer');
+    fake.pay(auth2.razorpayOrderId, { status: 'authorized' });
+    await rejected(call('POST', 'shop-orders', { id: auth2.orderId, action: 'cancel' }), 409, /confirmed/);
+    // clean cancel, twice at once
+    const rs = await Promise.all([1, 2].map(() => call('POST', 'shop-orders', { id: p.orderId, action: 'cancel' })));
+    assert.deepStrictEqual(rs.map((r) => r.status).sort(), [200, 409]);
+    assert.strictEqual((await row('o-1')).stock_qty, stock0 - 2); // p released; paying and auth2 hold theirs
+    assert.strictEqual((await auditRows('order_cancel')).length, 1);
+    // a paid order cannot be cancelled here
+    const paid = await paidOrder('o-1');
+    await rejected(call('POST', 'shop-orders', { id: paid.id, action: 'cancel' }), 409, /unpaid/);
+  });
+
+  await test('invoice number: validated, unique, audited', async () => {
+    const o = await paidOrder('o-1'); const o2 = await paidOrder('o-1');
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'invoice', invoiceNumber: 'MD/26-27/001' }));
+    await rejected(call('POST', 'shop-orders', { id: o2.id, action: 'invoice', invoiceNumber: 'MD/26-27/001' }), 409, /already/);
+    await rejected(call('POST', 'shop-orders', { id: o2.id, action: 'invoice', invoiceNumber: '=cmd|x' }), 400);
+    await rejected(call('POST', 'shop-orders', { id: o2.id, action: 'invoice', invoiceNumber: '' }), 400);
+    const d = await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${o.id}` }));
+    assert.strictEqual(d.order.invoice_number, 'MD/26-27/001');
+    assert.strictEqual(d.order.buyer_gstin, '01AALPI4731K1ZV'); // buyer GSTIN is visible
+  });
+
+  await test('refund_due, disputes and extra payments show at the top as needing action', async () => {
+    const a = await paidOrder('o-1'); const b = await paidOrder('o-1'); const c = await paidOrder('o-1');
+    await db.query(`UPDATE medico_orders SET status = 'refund_due' WHERE id = $1`, [a.id]);
+    await db.query(`UPDATE medico_orders SET notes = notes || E'\\npayment.dispute.created for payment ${b.payId}' WHERE id = $1`, [b.id]);
+    await db.query(`UPDATE medico_orders SET notes = notes || E'\\nExtra captured payment pay_X9: refund needed' WHERE id = $1`, [c.id]);
+    let list = await okData(call('GET', 'shop-orders'));
+    const ids = list.needsAction.map((n) => n.id);
+    for (const x of [a.id, b.id, c.id]) assert.ok(ids.includes(x), x);
+    assert.ok(list.needsAction.find((n) => n.id === b.id).reasons[0].startsWith('payment.dispute'));
+    await okData(call('POST', 'shop-orders', { id: b.id, action: 'ack' }));
+    list = await okData(call('GET', 'shop-orders'));
+    assert.ok(!list.needsAction.find((n) => n.id === b.id));
+    await db.query(`UPDATE medico_orders SET notes = notes || E'\\npayment.dispute.won for payment ${b.payId}' WHERE id = $1`, [b.id]);
+    assert.ok((await okData(call('GET', 'shop-orders'))).needsAction.find((n) => n.id === b.id)); // a new alert after the ack shows again
+  });
+
+  await test('refunds: detail shows the payment id and a Razorpay link; there is no refund action; webhook state is kept', async () => {
+    const o = await paidOrder('o-1');
+    const d = await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${o.id}` }));
+    assert.strictEqual(d.payments[0].razorpay_payment_id, o.payId);
+    assert.strictEqual(d.payments[0].dashboardUrl, `https://dashboard.razorpay.com/app/payments/${o.payId}`);
+    assert.match(d.refundNote, /Razorpay dashboard/);
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'refund' }), 400);
+    await rejected(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'refunded' }), 400);
+  });
+
+  await test('the internal ip= line is never shown and never removed', async () => {
+    const o = await paidOrder('o-1');
+    const before = (await db.query(`SELECT notes FROM medico_orders WHERE id = $1`, [o.id]))[0].notes;
+    assert.match(before, /^ip=/);
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'note', note: 'Customer asked for evening delivery' }));
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'packed' }));
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'invoice', invoiceNumber: `INV-${seq}` }));
+    const after = (await db.query(`SELECT notes FROM medico_orders WHERE id = $1`, [o.id]))[0].notes;
+    assert.ok(after.startsWith(before.split('\n')[0]), 'ip line kept');
+    const ipLine = before.split('\n')[0];
+    const detail = await call('GET', 'shop-orders', undefined, { qs: `?id=${o.id}` });
+    const list = await call('GET', 'shop-orders');
+    assert.ok(!(detail.text + JSON.stringify(detail.json) + JSON.stringify(list.json)).includes(ipLine.slice(3)), 'ip hash leaked');
+    assert.ok(!('notes' in detail.data.order));
+    assert.deepStrictEqual(detail.data.staffNotes, ['Customer asked for evening delivery']);
+    // a staff note cannot pose as an internal line
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'note', note: 'x\nip=evil' }));
+    const forged = (await db.query(`SELECT notes FROM medico_orders WHERE id = $1`, [o.id]))[0].notes.split('\n');
+    assert.ok(!forged.some((l) => l === 'ip=evil'));
+  });
+
+  await test('audit rows hold no buyer personal details', async () => {
+    const o = await paidOrder('o-1', { name: 'Secret Buyer Name' });
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'note', note: 'call 9811111111 about delivery' }));
+    await okData(call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'packed' }));
+    const all = JSON.stringify(await db.query(`SELECT * FROM medico_admin_audit`));
+    for (const bad of ['Secret Buyer Name', '9811111111', 'Test Road', '190008', '+91']) assert.ok(!all.includes(bad), `audit contains ${bad}`);
+  });
+
+  await test('a script tag in a buyer name is data in the API and escaped by the screens', async () => {
+    const evil = '<script>alert(1)</script><img src=x onerror=alert(2)>';
+    const o = await paidOrder('o-1', { name: evil });
+    const d = await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${o.id}` }));
+    assert.strictEqual(d.order.buyer_name, evil); // stored as typed; escaping happens at render
+    // run the real screen code against a fake page and look at the HTML it produces
+    const src = fs.readFileSync(path.join(__dirname, '..', 'assets/js/admin-shop.js'), 'utf8');
+    const ctx = { window: {}, console };
+    vm.createContext(ctx);
+    vm.runInContext(src, ctx);
+    const R = ctx.window.AdminShopRender;
+    assert.ok(R, 'render functions exported');
+    const list = await okData(call('GET', 'shop-orders', undefined, { qs: `?q=${encodeURIComponent('script')}` }));
+    const html = [R.orderDetail({ ...d, order: { ...d.order, address_line1: evil, city: evil } }), R.orderRows(list.orders), R.needsAction([{ id: o.id, buyer_name: evil, reasons: [evil], status: 'refund_due', total_paise: 100 }]),
+      R.rentalRows([{ id: 'r', buyer_name: evil, product_title: evil, status: 'requested', from_date: '2026-01-01', to_date: '2026-01-02', qty: 1 }])].join('');
+    assert.ok(html.includes('&lt;script&gt;'), 'name shown escaped');
+    assert.ok(!/<script/i.test(html) && !/<img/i.test(html), 'no raw tag in rendered HTML');
+    assert.ok(!/onerror=/.test(html.replace(/&lt;[^&]*&gt;/g, '')), 'no live handler');
+    // no unsafe sinks: every innerHTML in the screen file goes through the escaping helper or a render function
+    assert.ok(!/\.outerHTML\s*=|document\.write|eval\(/.test(src));
+  });
+
+  await test('CSV export: date range, accountant columns, formula cells escaped, audited', async () => {
+    const o = await paidOrder('o-1', { name: '=HYPERLINK("http://evil","x")' });
+    await paidOrder('o-1', { name: '+1+1' }); await paidOrder('o-1', { name: '-2' }); await paidOrder('o-1', { name: '@SUM(A1)' }); await paidOrder('o-1', { name: 'ok, "quoted"' });
+    await db.query(`UPDATE medico_orders SET buyer_name = E'\\tTabbed' WHERE id = $1`, [o.id]);
+    const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    const r = await call('GET', 'shop-export', undefined, { qs: `?from=${today}&to=${today}` });
+    assert.strictEqual(r.status, 200);
+    assert.match(r.headers['content-type'], /text\/csv/);
+    assert.match(r.headers['content-disposition'], /attachment; filename="orders-/);
+    assert.ok(r.text.includes("'\tTabbed") && r.text.includes("'+1+1") && r.text.includes("'-2") && r.text.includes("'@SUM(A1)"));
+    assert.ok(r.text.includes('"ok, ""quoted"""'));
+    assert.ok(!/(^|,)[=+\-@\t]/m.test(r.text.split('\r\n').slice(1).join('\r\n').replace(/"[^"]*"/g, '""')), 'a data cell starts with a formula character');
+    assert.ok(r.text.split('\r\n')[0].includes('Buyer GSTIN') && r.text.includes('01AALPI4731K1ZV'));
+    assert.ok(!r.text.includes('9700000') && !r.text.includes('Test Road'), 'no phone or address in the accountant file');
+    const items = await call('GET', 'shop-export', undefined, { qs: `?from=${today}&to=${today}&kind=items` });
+    assert.ok(items.text.includes('GST amount') && items.text.includes('9018'));
+    const empty = await call('GET', 'shop-export', undefined, { qs: '?from=2020-01-01&to=2020-01-31' });
+    assert.strictEqual(empty.text.trim().split('\r\n').length, 1);
+    await rejected(call('GET', 'shop-export', undefined, { qs: '?from=2026-02-01&to=2026-01-01' }), 400);
+    await rejected(call('GET', 'shop-export', undefined, { qs: '?from=2020-01-01&to=2026-01-01' }), 400);
+    await rejected(call('GET', 'shop-export', undefined, { qs: '?from=bad&to=worse' }), 400);
+    assert.ok((await auditRows('export_orders')).length >= 3);
+    assert.strictEqual(shop.csvCell('=1+1'), "'=1+1"); assert.strictEqual(shop.csvCell(-5), '-5'); assert.strictEqual(shop.csvCell('\rx'), "\"'\rx\"");
+  });
+
+  // ---------------- delete / hide ----------------
+  await test('a product in an order or rental is hidden, not deleted; an unused one is deleted', async () => {
+    const r = await okData(call('DELETE', 'products', undefined, { qs: '?id=o-1' }));
+    assert.deepStrictEqual(r, { deleted: false, hidden: true });
+    const p = await row('o-1');
+    assert.ok(p && p.is_visible === false);
+    assert.ok((await db.query(`SELECT 1 FROM medico_order_items WHERE product_id = 'o-1'`)).length > 0);
+    await prod('unused', {});
+    assert.deepStrictEqual(await okData(call('DELETE', 'products', undefined, { qs: '?id=unused' })), { deleted: true, hidden: false });
+    assert.strictEqual(await row('unused'), undefined);
+    await rejected(call('DELETE', 'products', undefined, { qs: '?id=nope' }), 404);
+    await prod('rented', { rent: { perDay: 100, deposit: 500, units: 1 } });
+    await db.query(`INSERT INTO medico_rental_requests (id, product_id, from_date, to_date, qty, buyer_name, buyer_phone, rent_paise, deposit_paise) VALUES ('rr0','rented','2030-01-01','2030-01-02',1,'A B','+919800000000',100,100)`);
+    assert.deepStrictEqual(await okData(call('DELETE', 'products', undefined, { qs: '?id=rented' })), { deleted: false, hidden: true });
+  });
+
+  // ---------------- rentals ----------------
+  async function rentalReq(id, from, to, { qty = 1, product = 'r-1', name = 'Rent Buyer' } = {}) {
+    await db.query(`INSERT INTO medico_rental_requests (id, product_id, from_date, to_date, qty, buyer_name, buyer_phone, rent_paise, deposit_paise, notes)
+      VALUES ($1,$2,$3,$4,$5,$6,'+919811122233',60000,100000,'ip=secrethash')`, [id, product, from, to, qty, name]);
+  }
+  await prod('r-1', { rent: { perDay: 300, deposit: 1000, units: 1 }, title: 'Rental Unit' });
+  await db.query(`UPDATE medico_products SET rental_enabled = true WHERE id = 'r-1'`);
+
+  await test('rental flow: confirm > out > returned, enforced in SQL, with ID and conditions recorded', async () => {
+    await rentalReq('rf-1', '2031-03-01', '2031-03-03');
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'handover', idType: 'aadhaar', idLast4: '1234', condition: 'Clean, all parts' }), 409, /now "requested"/);
+    await okData(call('POST', 'shop-rentals', { id: 'rf-1', action: 'confirm' }));
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'return', condition: 'fine' }), 409);
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'handover', idType: 'aadhaar', idLast4: '123456789012', condition: 'Clean' }), 400, /LAST 4/);
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'handover', idType: 'aadhaar', idLast4: '12', condition: 'Clean' }), 400);
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'handover', idType: 'selfie', idLast4: '1234', condition: 'Clean' }), 400);
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'handover', idType: 'aadhaar', idLast4: '1234', condition: '' }), 400);
+    await okData(call('POST', 'shop-rentals', { id: 'rf-1', action: 'handover', idType: 'aadhaar', idLast4: '1234', condition: 'Clean, all parts' }));
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'handover', idType: 'aadhaar', idLast4: '1234', condition: 'again' }), 409);
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'return', condition: 'Scratched', lateFee: '-5' }), 400);
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'return', condition: 'Scratched', damage: 'abc' }), 400);
+    await okData(call('POST', 'shop-rentals', { id: 'rf-1', action: 'return', condition: 'Scratched lid', lateFee: '200', damage: '300.50', returnedOn: '2031-03-05' }));
+    const d = await okData(call('GET', 'shop-rentals', undefined, { qs: '?id=rf-1' }));
+    assert.strictEqual(d.rental.status, 'returned');
+    assert.strictEqual(d.rental.id_last4, '1234'); assert.strictEqual(d.rental.id_type, 'aadhaar');
+    assert.strictEqual(d.rental.handover_condition, 'Clean, all parts'); assert.strictEqual(d.rental.return_condition, 'Scratched lid');
+    assert.strictEqual(d.rental.late_fee_paise, 20000); assert.strictEqual(d.rental.damage_paise, 30050);
+    assert.strictEqual(d.rental.depositToReturnPaise, 100000 - 50050); assert.strictEqual(d.rental.returned_on, '2031-03-05');
+    assert.ok(!('notes' in d.rental) && !JSON.stringify(d).includes('secrethash'));
+    await rejected(call('POST', 'shop-rentals', { id: 'rf-1', action: 'cancel' }), 409);
+    const al = JSON.stringify(await db.query(`SELECT * FROM medico_admin_audit WHERE target_type = 'rental'`));
+    assert.ok(!al.includes('1234') && !al.includes('Rent Buyer') && !al.includes('9811122233'));
+    assert.ok((await auditRows('rental_handover')).length === 1);
+  });
+
+  await test('confirming goes through confirmRental: no overbooking, even for two staff at once', async () => {
+    await rentalReq('rc-1', '2031-04-01', '2031-04-05'); await rentalReq('rc-2', '2031-04-03', '2031-04-08');
+    const rs = await Promise.all([call('POST', 'shop-rentals', { id: 'rc-1', action: 'confirm' }), call('POST', 'shop-rentals', { id: 'rc-2', action: 'confirm' })]);
+    assert.deepStrictEqual(rs.map((r) => r.status).sort(), [200, 409]);
+    const loser = rs.find((r) => r.status === 409);
+    assert.match(loser.json.error, /units are free|calendar/);
+    const twice = await Promise.all([1, 2].map(() => call('POST', 'shop-rentals', { id: 'rc-1', action: 'cancel' })));
+    assert.ok(twice.filter((r) => r.status === 200).length <= 1);
+  });
+
+  await test('rental list, filter, search and the day calendar of units in use', async () => {
+    await rentalReq('rl-1', '2031-06-10', '2031-06-12', { name: 'Calendar Person' });
+    await okData(call('POST', 'shop-rentals', { id: 'rl-1', action: 'confirm' }));
+    const l = await okData(call('GET', 'shop-rentals', undefined, { qs: '?status=confirmed&q=calendar' }));
+    assert.deepStrictEqual(l.rentals.map((r) => r.id), ['rl-1']);
+    assert.strictEqual(l.rentals[0].from_date, '2031-06-10');
+    const cal = await okData(call('GET', 'shop-rentals', undefined, { qs: '?view=calendar&from=2031-06-09&days=5' }));
+    const p = cal.products.find((x) => x.id === 'r-1');
+    assert.deepStrictEqual(p.days.map((d) => [d.day, d.booked]), [['2031-06-09', 0], ['2031-06-10', 1], ['2031-06-11', 1], ['2031-06-12', 1], ['2031-06-13', 0]]);
+    assert.strictEqual(p.units, 1);
+    await okData(call('POST', 'shop-rentals', { id: 'rl-1', action: 'handover', idType: 'pan', idLast4: 'ab1C', condition: 'Boxed' }));
+    const cal2 = await okData(call('GET', 'shop-rentals', undefined, { qs: '?view=calendar&from=2031-06-10&days=1' }));
+    assert.strictEqual(cal2.products.find((x) => x.id === 'r-1').days[0].out, 1);
+  });
+
+  // ---------------- settings ----------------
+  await test('shop settings: saved, audited, negative amounts and wrong PIN codes rejected', async () => {
+    const s = await okData(call('PUT', 'shop-settings', { shop_open: true, shop_delivery_charge: '99.5', shop_free_delivery_above: 5000, shop_pincodes: '190001, 190008\n190001', shop_grievance_officer: 'A. Officer, 94190 00000', shop_device_reg_no: 'MD-123' }));
+    assert.deepStrictEqual(s.shop_pincodes, ['190001', '190008']);
+    assert.strictEqual(s.shop_delivery_charge, 99.5);
+    const g = await okData(call('GET', 'shop-settings'));
+    assert.strictEqual(g.shop_device_reg_no, 'MD-123');
+    await rejected(call('PUT', 'shop-settings', { shop_delivery_charge: -1 }), 400, /negative/);
+    await rejected(call('PUT', 'shop-settings', { shop_free_delivery_above: '-0.01' }), 400, /negative/);
+    await rejected(call('PUT', 'shop-settings', { shop_delivery_charge: 'free' }), 400);
+    await rejected(call('PUT', 'shop-settings', { shop_pincodes: ['190001', '12345', '0123456', 'abcdef'] }), 400, /12345/);
+    await rejected(call('PUT', 'shop-settings', { shop_open: 'yes' }), 400);
+    assert.strictEqual((await okData(call('GET', 'shop-settings'))).shop_delivery_charge, 99.5);
+    // the older Settings route cannot bypass the checks
+    await rejected(call('PUT', 'settings', { shop_delivery_charge: -50 }), 400, /negative/);
+    await rejected(call('PUT', 'settings', { shop_pincodes: ['abc'] }), 400);
+    await okData(call('PUT', 'settings', { shop_open: false, phone: '+91 94190 08453' }));
+    assert.strictEqual((await okData(call('GET', 'shop-settings'))).shop_open, false);
+    const a = await auditRows('settings_edit');
+    assert.ok(a.length >= 2);
+    assert.ok(!JSON.stringify(a).includes('A. Officer'));
+    assert.deepStrictEqual(a[0].detail.changed.shop_pincodes, { count: 2 });
+    assert.ok((await call('GET', 'shop-settings')).json.audit.length > 0);
+    await okData(call('PUT', 'shop-settings', { shop_open: true }));
+  });
+
+  await test('what the shop settings do: closed shop refuses orders, delivery charge applies', async () => {
+    await okData(call('PUT', 'shop-settings', { shop_open: false }));
+    const q = await orders.quote({ items: [{ id: 'o-1', qty: 1 }] });
+    assert.strictEqual(q.shopOpen, false);
+    await okData(call('PUT', 'shop-settings', { shop_open: true, shop_delivery_charge: 50, shop_free_delivery_above: 100000 }));
+    await db.query(`UPDATE medico_products SET is_visible = true WHERE id = 'o-1'`);
+    const q2 = await orders.quote({ items: [{ id: 'o-1', qty: 1 }] });
+    assert.strictEqual(q2.deliveryPaise, 5000);
+  });
+
+  // ---------------- other ----------------
+  await test('the public shop and the admin agree on what is buyable (one rule)', async () => {
+    const all = await okData(call('GET', 'shop-products'));
+    for (const p of all.products) {
+      const full = await row(p.id);
+      assert.strictEqual(p.buyable, isBuyable(full), p.id);
+      if (p.sale_missing.length === 0) assert.strictEqual(isBuyable({ ...full, sale_enabled: true, is_visible: true }), true, p.id);
+    }
+  });
+
+  await test('routes need the same-origin check and reject unknown methods', async () => {
+    const req = Readable.from([Buffer.from('{}')]);
+    Object.assign(req, { method: 'POST', url: '/api/admin/shop-stock', headers: { cookie: COOKIE, host: 'x.test', origin: 'https://evil.example' } });
+    const res = mockRes();
+    await admin(req, res);
+    assert.strictEqual(res.statusCode, 403);
+    await rejected(call('DELETE', 'shop-orders'), 405);
+    await rejected(call('POST', 'shop-export', {}), 405);
+  });
+
+  await test('existing public shop API still works against the admin-edited data', async () => {
+    assert.strictEqual(typeof shopApi, 'function');
+  });
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  await db.close();
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -59,6 +59,11 @@
     more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
     chevronRight: '<path d="M9 6l6 6-6 6"/>',
     undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    orders: '<path d="M6 2l-2 4v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6l-2-4z"/><path d="M4 6h16M16 10a4 4 0 0 1-8 0"/>',
+    rentals: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+    stock: '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M12 22V12M3 8l9 4 9-4"/>',
+    shopproducts: '<path d="M20 12l-8 8-9-9V3h8z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
+    shopsettings: '<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   });
 
   /* ---------------- Helpers ---------------- */
@@ -218,7 +223,8 @@
   /* ---------------- Shell, routing ---------------- */
   const NAV = [
     ['overview', 'Overview'], ['inquiries', 'Enquiries'], ['articles', 'Articles'], ['writer', 'AI writer'],
-    ['products', 'Products'], ['media', 'Pictures'], ['copy', 'Site text'], ['settings', 'Settings'],
+    ['products', 'Products'], ['orders', 'Orders'], ['rentals', 'Rentals'], ['stock', 'Stock'], ['shopproducts', 'Shop prices'], ['shopsettings', 'Shop settings'],
+    ['media', 'Pictures'], ['copy', 'Site text'], ['settings', 'Settings'],
   ];
   const TABBAR = ['overview', 'inquiries', 'articles', 'products'];
   const views = {};
@@ -258,7 +264,7 @@
   async function route() {
     const [name, ...rest] = location.hash.replace(/^#/, '').split('/');
     const view = views[name] ? name : 'overview';
-    const navId = { article: 'articles', product: 'products' }[view] || view;
+    const navId = { article: 'articles', product: 'products', order: 'orders' }[view] || view;
     renderNav(navId);
     closeMenu();
     leaveGuard = null;
@@ -875,7 +881,7 @@
 
   (async () => {
     try { state.me = (await api('GET', 'me')).data; } catch { return; }
-    api('GET', 'overview').then((r) => { state.newInquiries = r.data.inquiries_new; const cur = location.hash.replace('#', '').split('/')[0] || 'overview'; renderNav({ article: 'articles', product: 'products' }[cur] || cur); }).catch(() => {});
+    api('GET', 'overview').then((r) => { state.newInquiries = r.data.inquiries_new; const cur = location.hash.replace('#', '').split('/')[0] || 'overview'; renderNav({ article: 'articles', product: 'products', order: 'orders' }[cur] || cur); }).catch(() => {});
     // admin-content.js registers its views synchronously after this file, so route on the next tick
     setTimeout(route, 0);
   })();

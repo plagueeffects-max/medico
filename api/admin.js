@@ -2,7 +2,7 @@
 // Everything except login requires the signed session cookie. The admin has full control:
 // the API warns (in its responses) but does not block publishing drafts with open writer markers.
 const crypto = require('crypto');
-const { query, hasDb } = require('./_lib/db');
+const { query, transaction, hasDb } = require('./_lib/db');
 const { getQuery, pathOf, readBody, send, siteUrl } = require('./_lib/http');
 const auth = require('./_lib/auth');
 const { getSettings, saveSettings, SETTINGS_DEFAULTS } = require('./_lib/settings');
@@ -15,6 +15,7 @@ const { typeCatalogue, typeById } = require('./_lib/ai/blog-types');
 const { inferDetails, makeOutline, writeDraft, analyse, withDisclaimer, CATEGORIES } = require('./_lib/ai/writer');
 const { saveDraft, startRun, endRun, recentTitles, uniqueSlug, runAuto, BUDGET_MS } = require('./_lib/ai/pipeline');
 const { freshNews } = require('./_lib/ai/news');
+const shop = require('./_lib/shop-admin');
 const { searchCovers, saveCover } = require('./_lib/ai/images');
 
 const ok = (res, data, extra = {}) => send(res, 200, { ok: true, data, ...extra });
@@ -279,25 +280,45 @@ function productFields(b) {
   };
 }
 
-async function products(req, res, q) {
+const FIELD_KEYS = { original_price: ['originalPrice', 'original_price'], main_image: ['mainImage', 'main_image'], gallery_images: ['galleryImages', 'gallery_images'],
+  long_description: ['longDescription', 'long_description'], in_the_box: ['inTheBox', 'in_the_box'] };
+const sent = (b, col) => (FIELD_KEYS[col] || [col]).some((k) => Object.prototype.hasOwnProperty.call(b, k));
+
+async function products(req, res, q, user) {
   if (req.method === 'GET') return ok(res, q.id ? (await query('SELECT * FROM medico_products WHERE id = $1', [q.id]))[0] || null : await query('SELECT * FROM medico_products ORDER BY sort_order, created_at'));
-  if (req.method === 'DELETE') { await query('DELETE FROM medico_products WHERE id = $1', [q.id]); return ok(res); }
+  if (req.method === 'DELETE') return ok(res, await shop.deleteOrHideProduct(q.id, user.sub));
   const b = await readBody(req);
-  const f = productFields(b);
-  if (!f.title) return fail(res, 'Please give the product a name.');
-  const cols = Object.keys(f);
-  const vals = Object.values(f);
+  // Only columns the form actually sent are written, so an older form can never blank the shop columns.
+  // stock_qty is never written here: stock changes only through the Stock page.
+  const f = { ...Object.fromEntries(Object.entries(productFields(b)).filter(([c]) => sent(b, c))), ...shop.cleanShopFields(b) };
+  if (f.price !== undefined && f.price !== null && (f.price < 0 || f.price > 100000000)) return fail(res, 'Price must be between 0 and 100,000,000.');
+  if (f.original_price !== undefined && f.original_price !== null && f.original_price < 0) return fail(res, 'The old price cannot be negative.');
+  if ('title' in f && !f.title) return fail(res, 'Please give the product a name.');
   const cast = (c) => (['gallery_images', 'features', 'specifications'].includes(c) ? '::jsonb' : '');
   if (req.method === 'POST') {
+    if (!f.title) return fail(res, 'Please give the product a name.');
+    shop.checkSwitches(null, { ...f, stock_qty: null });
+    const cols = Object.keys(f);
     const id = slugify(str(b.id, 100) || f.title, 60) || `product-${Date.now().toString(36)}`;
     const exists = (await query('SELECT 1 FROM medico_products WHERE id = $1', [id]))[0];
     const finalId = exists ? `${id}-${Date.now().toString(36)}` : id;
-    await query(`INSERT INTO medico_products (id, ${cols.join(', ')}) VALUES ($1, ${cols.map((c, i) => `$${i + 2}${cast(c)}`).join(', ')})`, [finalId, ...vals]);
+    const stmts = [[`INSERT INTO medico_products (id, ${cols.join(', ')}) VALUES ($1, ${cols.map((c, i) => `$${i + 2}${cast(c)}`).join(', ')})`, [finalId, ...cols.map((c) => f[c])]]];
+    const a = shop.productAudit(user.sub, finalId, null, f);
+    if (a) stmts.push(a);
+    await transaction(stmts);
     return ok(res, { id: finalId });
   }
   const id = str(b.id, 100);
-  const [row] = await query(`UPDATE medico_products SET ${cols.map((c, i) => `${c} = $${i + 2}${cast(c)}`).join(', ')}, updated_at = now() WHERE id = $1 RETURNING id`, [id, ...vals]);
-  return row ? ok(res, row) : fail(res, 'Product not found.', 404);
+  const [before] = await query('SELECT * FROM medico_products WHERE id = $1', [id]);
+  if (!before) return fail(res, 'Product not found.', 404);
+  shop.checkSwitches(before, { ...before, ...f });
+  const cols = Object.keys(f);
+  if (!cols.length) return ok(res, { id });
+  const stmts = [[`UPDATE medico_products SET ${cols.map((c, i) => `${c} = $${i + 2}${cast(c)}`).join(', ')}, updated_at = now() WHERE id = $1 RETURNING id`, [id, ...cols.map((c) => f[c])]]];
+  const a = shop.productAudit(user.sub, id, before, f);
+  if (a) stmts.push(a);
+  await transaction(stmts);
+  return ok(res, { id });
 }
 
 /* ---------------- inquiries ---------------- */
@@ -358,9 +379,13 @@ function setupChecks() {
     { label: 'Pexels photos', done: Boolean(process.env.PEXELS_API_KEY), fix: 'Optional: add PEXELS_API_KEY for more cover photo choices.' },
   ];
 }
-async function settings(req, res) {
+async function settings(req, res, q, user) {
   if (req.method === 'GET') return ok(res, await getSettings(), { checks: setupChecks(), defaults: SETTINGS_DEFAULTS });
   const b = await readBody(req);
+  // Shop settings are validated (no negative amounts, real PIN codes) and audited, whichever screen sends them.
+  const shopPatch = Object.fromEntries(Object.entries(b).filter(([k]) => shop.SHOP_KEYS.includes(k)));
+  for (const k of shop.SHOP_KEYS) delete b[k];
+  if (Object.keys(shopPatch).length) await shop.saveShopSettings(shopPatch, user.sub);
   if (typeof b.blog_every_days === 'number') b.blog_every_days = Math.min(30, Math.max(1, Math.round(b.blog_every_days)));
   if (!['short', 'medium', 'long'].includes(b.blog_length)) delete b.blog_length;
   if (Array.isArray(b.same_as)) b.same_as = b.same_as.filter((u) => /^https:\/\//.test(u)).slice(0, 20).map((u) => str(u, 300));
@@ -398,8 +423,48 @@ async function copy(req, res, q) {
   return ok(res, { key, value });
 }
 
+/* ---------------- shop ---------------- */
+const methodNot = (res) => fail(res, 'Method not allowed.', 405);
+async function shopProducts(req, res, q) {
+  if (req.method === 'GET') return ok(res, q.id ? await shop.getShopProduct(q.id) : await shop.listShopProducts(q));
+  if (req.method === 'POST') { const b = await readBody(req); return ok(res, await shop.checkDraft(b.id, b.draft)); }
+  return methodNot(res);
+}
+async function shopStock(req, res, q, user) {
+  if (req.method === 'GET') return ok(res, q.view === 'moves' ? await shop.stockMoves({ product: q.product, limit: q.limit }) : await shop.stockOverview(q));
+  if (req.method === 'POST') return ok(res, await shop.changeStock(await readBody(req), user.sub));
+  return methodNot(res);
+}
+async function shopOrders(req, res, q, user) {
+  if (req.method === 'GET') {
+    if (q.id) return ok(res, await shop.getOrder(q.id));
+    return ok(res, { ...(await shop.listOrders(q)), needsAction: Number(q.page || 1) > 1 ? [] : await shop.ordersNeedingAction() });
+  }
+  if (req.method === 'POST') return ok(res, await shop.changeOrder(await readBody(req), user.sub));
+  return methodNot(res);
+}
+async function shopExport(req, res, q, user) {
+  if (req.method !== 'GET') return methodNot(res);
+  const r = await shop.exportCsv(q, user.sub);
+  return send(res, 200, r.csv, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${r.filename}"` });
+}
+async function shopRentals(req, res, q, user) {
+  if (req.method === 'GET') {
+    if (q.id) return ok(res, await shop.getRental(q.id));
+    if (q.view === 'calendar') return ok(res, await shop.rentalCalendar(q));
+    return ok(res, await shop.listRentals(q));
+  }
+  if (req.method === 'POST') return ok(res, await shop.changeRental(await readBody(req), user.sub));
+  return methodNot(res);
+}
+async function shopSettings(req, res, q, user) {
+  if (req.method === 'GET') return ok(res, await shop.getShopSettings(), { audit: await shop.recentAudit({ limit: 30 }) });
+  if (req.method === 'PUT') return ok(res, await shop.saveShopSettings(await readBody(req), user.sub));
+  return methodNot(res);
+}
+
 /* ---------------- router ---------------- */
-const ROUTES = { login, logout, me, overview, posts, preview, topics, writer, covers, products, inquiries, media, settings, copy };
+const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-settings': shopSettings, login, logout, me, overview, posts, preview, topics, writer, covers, products, inquiries, media, settings, copy };
 const PUBLIC = new Set(['login', 'logout']);
 
 /** Same-origin check for state-changing requests (SameSite=Lax plus this blocks CSRF). */
