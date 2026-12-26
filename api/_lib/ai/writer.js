@@ -193,11 +193,19 @@ function findInvented(html, ctx) {
 const PRICE_SIGN = /₹|Rs\.?|INR/gi;
 const MODEL = /\b(?:Philips|Schiller|Shalya|ResMed|BMC|Mindray|Dr[aä]ger|GE|Medtronic|Nihon Kohden|Zoll|Siemens|Fisher|Integra|Labomed|Aeon|Devilbiss|Invacare|Inogen|Nidek)(?:\s+[A-Z][\w-]*|\s+\d[\w-]*){1,3}/g;
 
+/**
+ * Metal near an MRI scanner can kill, and only the label on the cylinder says if it may go in. A general article
+ * never says so, even though product pages mention it: such sentences are cut here, not left to the prompt.
+ */
+const dropMri = (html) => html
+  .replace(/[^.!?<>]*\b(?:MRI|(?:non-?)?magnetic)\b[^.!?<>]*(?:[.!?]+|(?=<))/gi, '')
+  .replace(/<(p|li|h[23])>\s*<\/\1>/g, '');
+
 /** Clean the AI's HTML and drop links it made up. Allowed: our visible products, our own pages, news and links in the details. */
 function tidy(html, { facts, details = {}, news = [] }) {
   const typed = JSON.stringify(details);
   const ok = (href) => (/^\/product\//.test(href) ? Boolean(facts && facts.urls.includes(href)) : /^\/(shop|about|rental)$|^\/$/.test(href) || news.some((n) => n.url === href) || (/^https:\/\//.test(href) && typed.includes(href)));
-  return stripDashes(sanitizeArticle(String(html)))
+  return dropMri(stripDashes(sanitizeArticle(String(html))))
     .replace(/<a(?:\s+href="([^"]*)"[^>]*)?>([\s\S]*?)<\/a>/g, (m, href, inner) => (href && ok(href.replace(/&amp;/g, '&')) ? m : inner));
 }
 
@@ -214,6 +222,7 @@ function problems(html, ctx) {
   const list = [];
   let score = 0;
   const add = (weight, items, text) => { if (items.length) { score += weight * items.length; list.push(`${text}: ${items.join(' | ')}`); } };
+  add(6, (plainText(html).match(/[^.!?]*\b(?:stop|pause|interrupt|discontinue|turn off)\b[^.!?]{0,25}\b(?:therapy|treatment|oxygen)\b[^.!?]*[.!?]/gi) || []).slice(0, 3).map((x) => clip(x.trim(), 160)), 'Dangerous: tells a patient to stop treatment. Say to switch to the backup and call the doctor or an ambulance');
   add(5, inv.inventedPrices, 'Made-up prices, remove them');
   add(5, inv.unknownModels, 'Models we did not supply, remove them or use one of our products');
   add(2, inv.untraceableNumbers, 'Numbers nobody supplied. Remove the number, unless it only counts things in the article');
@@ -224,7 +233,8 @@ function problems(html, ctx) {
   add(1, a.headingsWithColons ? [String(a.headingsWithColons)] : [], 'Headings with a colon to reword');
   add(1, a.longSentences > 3 ? [String(a.longSentences)] : [], 'Sentences over 25 words to split');
   const min = minWords(ctx.settings, ctx.details);
-  if (a.wordCount < min) { score += 4; list.push(`Too short: ${a.wordCount} words, needs at least ${min}. Add practical detail the reader can use, not filler`); }
+  // Not in the score: taking out unsupported sentences makes a draft shorter, and that must not count against it
+  if (a.wordCount < min) list.push(`Too short: ${a.wordCount} words, needs at least ${min}. Add practical detail the reader can use, not filler`);
   return { list, score, words: a.wordCount };
 }
 
@@ -262,8 +272,10 @@ Return JSON: {"content": "the corrected article body as HTML with the same tags"
   });
   const fixed = tidy(raw.content, ctx);
   const after = problems(fixed, ctx);
-  // Taking out unsupported sentences makes it shorter, so length alone is not held against it
-  if (after.score > before.score + 4 || after.words < before.words * 0.6 || fixed === body) return null;
+  if (after.score > before.score || after.words < before.words * 0.6 || fixed === body) {
+    console.log(`[writer] correction not kept: problems ${before.score} to ${after.score}, words ${before.words} to ${after.words}`);
+    return null;
+  }
   const html = `${fixed.trim()}\n${tail}`;
   return { content: html, checks: { ...analyse(html), ...findInvented(html, ctx) } };
 }
@@ -326,6 +338,7 @@ if (require.main === module) {
   const a = analyse('<h2>Why: now</h2><p>Moreover, the unit runs all night in order to help. Yes it works.</p>');
   assert(a.bannedWords.some((w) => w.startsWith('moreover')) && a.bannedWords.some((w) => w.startsWith('in order to')));
   assert.strictEqual(a.headingsWithColons, 1);
+  assert.strictEqual(dropMri('<p>Keep it upright. Cylinders are non-magnetic, so they can enter MRI suites. Close the valve.</p><ul><li>Non-magnetic</li><li>Light</li></ul>'), '<p>Keep it upright. Close the valve.</p><ul><li>Light</li></ul>');
   assert(withDisclaimer('<p>x</p>').includes('not medical advice'));
   const u = untraceableNumbers('<p>Units draw 300 watts. Founded in 2000. We have 5 engineers.</p>', '{"x":"5 engineers"}');
   assert.strictEqual(u.length, 1); assert(u[0].startsWith('300'));

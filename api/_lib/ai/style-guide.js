@@ -71,6 +71,8 @@ const MEDICAL_SAFETY = `MEDICAL SAFETY (always applies)
 // Plain truths any biomedical engineer agrees with. Without them the writer once told families how to choose a machine for power cuts and left out the backup cylinder.
 const EQUIPMENT_FACTS = `EQUIPMENT FACTS (use the ones that fit the topic, never contradict them)
 - An oxygen concentrator, CPAP and BiPAP stop when the electricity stops. No model keeps working without power, and a home concentrator has no battery to charge. Only small portable models have one.
+- Never tell anyone to stop, pause or lower oxygen or another treatment. If something fails or the reading drops: switch to the backup and call the doctor or an ambulance at once.
+- Do not describe how a part clicks, turns or feels when it is fitted, and give no distance or pressure of your own. Say the supplier shows it on the day, and that the manual decides.
 - The backup for someone who depends on oxygen is a filled oxygen cylinder with a regulator that fits the cylinder, kept ready with its own tubing and mask or cannula, with a plan agreed with the doctor. An inverter or UPS helps only if it can carry the machine's load in watts and has the battery for it: check the label on the machine and ask an engineer. A small computer UPS is usually not enough.
 - Oxygen makes fire burn faster. Keep it away from smoking, open flames, gas and kerosene heaters and bukharis.
 - A concentrator needs clear space around its air intake and a clean filter. It does not store oxygen.
