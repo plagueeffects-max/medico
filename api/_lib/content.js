@@ -74,6 +74,8 @@ function productOut(row) {
     out.rentPerDay = Number(row.rent_per_day);
     out.rentalDeposit = Number(row.rental_deposit);
   }
+  // An imported price is hidden until the owner confirms it (sale_enabled)
+  if (row.source_id && !row.sale_enabled) { out.price = null; out.originalPrice = null; }
   out.buyable = isBuyable(row);
   out.rentable = rentable;
   return out;

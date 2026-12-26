@@ -108,6 +108,14 @@ const ready = {
     assert.strictEqual(typeof out.rentable, 'boolean');
   });
 
+  await test('an imported price stays hidden until the owner enables the sale', () => {
+    const row = { id: 'x', title: 'X', price: '12.00', original_price: '20.00', source_id: 'src-2', sale_enabled: false };
+    assert.strictEqual(productOut(row).price, null);
+    assert.strictEqual(productOut(row).originalPrice, null);
+    assert.strictEqual(productOut({ ...row, sale_enabled: true }).price, 12);
+    assert.strictEqual(productOut({ ...row, source_id: null }).price, 12);
+  });
+
   await test('isBuyable needs price, GST, origin, stock and the sale flag', () => {
     assert.strictEqual(isBuyable({ ...ready, is_visible: true }), true);
     for (const patch of [{ price: null }, { price: 0 }, { gst_rate: null }, { country_of_origin: '' },
