@@ -1,29 +1,11 @@
 // Shop API (one Vercel function). Routes, via vercel.json: /api/shop/<name>
-//   POST quote | order | verify | webhook | rental      GET order?id=&t=
+//   POST quote | order | verify | rental      GET order?id=&t=      (webhook: api/shop-webhook.js)
 // Test-mode Razorpay unless RAZORPAY_MODE=live (see api/_lib/shop-razorpay.js).
 const { getQuery, pathOf, readBody, send, ipHash } = require('./_lib/http');
 const orders = require('./_lib/shop-orders');
 const { createRental } = require('./_lib/shop-rental');
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
-
-/** Raw bytes of the body as a string. The webhook signature is over these exact bytes. */
-async function readRaw(req) {
-  if (typeof req.body === 'string') return req.body;
-  if (Buffer.isBuffer(req.body)) return req.body.toString('utf8');
-  if (req.body !== undefined && req.body !== null) {
-    // The platform already parsed it, so the signed bytes are gone.
-    throw Object.assign(new Error('Webhook body was parsed before it reached the handler.'), { status: 500, code: 'raw_body_missing' });
-  }
-  const chunks = [];
-  let size = 0;
-  for await (const c of req) {
-    size += c.length;
-    if (size > 1024 * 1024) throw Object.assign(new Error('Request is too large.'), { status: 413 });
-    chunks.push(c);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
 
 const post = (fn) => async (req, res) => {
   if (req.method !== 'POST') return send(res, 405, { success: false, message: 'Method not allowed.', code: 'method' }, NO_STORE);
@@ -36,11 +18,6 @@ const ROUTES = {
   quote: post((b) => orders.quote(b)),
   verify: post((b) => orders.verifyPayment(b)),
   rental: post((b, req) => createRental(b, ipHash(req))),
-  webhook: async (req, res) => {
-    if (req.method !== 'POST') return send(res, 405, { success: false, message: 'Method not allowed.', code: 'method' }, NO_STORE);
-    const out = await orders.handleWebhook(await readRaw(req), req.headers);
-    return send(res, 200, { success: true, ...out }, NO_STORE);
-  },
 };
 // order: GET reads the buyer's own order (token required), POST creates one
 ROUTES.order = async (req, res) => {
@@ -65,12 +42,11 @@ module.exports = async (req, res) => {
     if (status >= 500) console.error('[shop api]', routeOf(req, q), err.message); // never log request bodies: they hold contact details
     return send(res, status, {
       success: false,
-      message: err.status ? err.message : 'Something went wrong. Please try again.',
+      // Configuration and Razorpay errors stay in the log; the buyer gets a plain message
+      message: err.code === 'payments_unavailable' || status === 502 ? 'Payments are not available right now. Please try again shortly, or call us.'
+        : err.status ? err.message : 'Something went wrong. Please try again.',
       code: err.code || (err.status ? 'error' : 'server_error'),
       ...(err.extra || {}),
     }, NO_STORE);
   }
 };
-
-// Vercel must not parse the body: the webhook signature covers the raw bytes (http.readBody reads the stream itself).
-module.exports.config = { api: { bodyParser: false } };

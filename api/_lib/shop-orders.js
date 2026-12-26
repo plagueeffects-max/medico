@@ -1,13 +1,14 @@
 // Quotes, orders, stock holds and payments. Rules: docs/shop-spec.md ("Rules that protect money and stock").
 // Money is integer paise. Neon transactions are not interactive, so every dependent step lives in SQL.
 const crypto = require('crypto');
-const { query, transaction } = require('./db');
+const { query, transaction, withTimeout } = require('./db');
 const { isBuyable, rupeesToPaise } = require('./shop');
 const { getSettings } = require('./settings');
 const razorpay = require('./shop-razorpay');
 const { MAX_QTY_PER_ITEM, cleanItems, validateBuyer, readConsent, validPincode } = require('./shop-validate');
 
 const HOLD_MINUTES = 30;
+const SWEEP_MS = 3000; // a slow Razorpay must not hang a buyer's quote; the sweep is safe to cut short
 const MAX_ORDER_PAISE = 500000 * 100; // Razorpay's default payment limit, Rs 5,00,000
 const PENDING_PER_PHONE = 2;
 const PENDING_PER_IP = 4;
@@ -86,7 +87,7 @@ const publicQuote = (q) => ({
 async function quote(body) {
   const { error, data: items } = cleanItems(body.items);
   if (error) throw fail(400, 'bad_items', error);
-  await releaseExpired({ limit: 5 }).catch(() => {});
+  await withTimeout(releaseExpired({ limit: 5 }), SWEEP_MS).catch(() => {});
   const settings = await getSettings();
   const q = await priceCart(items, body.pincode, settings);
   return { ...publicQuote(q), shopOpen: settings.shop_open === true };
@@ -162,13 +163,18 @@ async function releaseExpired({ limit = 20 } = {}) {
 async function createRazorpayOrder(order) {
   const rzp = await razorpay.client().createOrder({
     amount: order.total_paise, currency: 'INR', receipt: order.id, notes: { order_id: order.id },
+    // Do not depend on the capture setting in the Razorpay dashboard
+    payment: { capture: 'automatic', capture_options: { automatic_expiry_period: 12, manual_expiry_period: 7200, refund_speed: 'normal' } },
   });
   const rows = await rowsOf(
     `UPDATE medico_orders SET razorpay_order_id = $2, updated_at = now()
       WHERE id = $1 AND razorpay_order_id IS NULL RETURNING razorpay_order_id`,
     [order.id, rzp.id]
   );
-  return rows[0] ? rows[0].razorpay_order_id : rzp.id;
+  if (rows[0]) return rows[0].razorpay_order_id;
+  // A simultaneous request with the same key saved its Razorpay order first: pay that one, never the unsaved one
+  const [saved] = await rowsOf(`SELECT razorpay_order_id FROM medico_orders WHERE id = $1`, [order.id]);
+  return saved.razorpay_order_id;
 }
 
 async function orderReply(order, token) {
@@ -216,7 +222,7 @@ async function createOrder(body, ipHash) {
   const expected = Number(body.expectedTotalPaise);
   if (!Number.isInteger(expected)) throw fail(400, 'bad_total', 'The expected total is missing.');
 
-  await releaseExpired({ limit: 5 }).catch(() => {});
+  await withTimeout(releaseExpired({ limit: 5 }), SWEEP_MS).catch(() => {});
   const settings = await getSettings();
   if (settings.shop_open !== true) throw fail(503, 'shop_closed', 'The shop is not taking orders right now. Please call us or send an enquiry.');
 
@@ -327,7 +333,8 @@ async function applyPayment({ razorpayOrderId, payment }) {
     `INSERT INTO medico_payments (razorpay_payment_id, order_id, amount_paise, currency, status, method, refunded_paise)
      VALUES ($1,$2,$3,'INR',$4,$5,$6)
      ON CONFLICT (razorpay_payment_id) DO UPDATE SET
-       status = CASE WHEN medico_payments.status IN ('captured','refunded') AND EXCLUDED.status IN ('created','authorized','failed')
+       status = CASE WHEN medico_payments.status = 'refunded' THEN 'refunded'
+                     WHEN medico_payments.status IN ('captured','refunded') AND EXCLUDED.status IN ('created','authorized','failed')
                      THEN medico_payments.status ELSE EXCLUDED.status END,
        method = COALESCE(EXCLUDED.method, medico_payments.method),
        refunded_paise = GREATEST(medico_payments.refunded_paise, EXCLUDED.refunded_paise),

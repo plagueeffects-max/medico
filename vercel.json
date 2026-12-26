@@ -15,6 +15,9 @@
     "api/shop.js": {
       "maxDuration": 20
     },
+    "api/shop-webhook.js": {
+      "maxDuration": 20
+    },
     "api/admin.js": {
       "includeFiles": "*.html",
       "maxDuration": 60
@@ -126,6 +129,10 @@
     {
       "src": "/api/(posts|products|inquiry|google-reviews)/?",
       "dest": "/api/public?r=$1"
+    },
+    {
+      "src": "/api/shop/webhook/?",
+      "dest": "/api/shop-webhook"
     },
     {
       "src": "/api/shop/([a-z-]+)/?",

@@ -8,6 +8,7 @@ const publicApi = require('./api/public');
 const adminApi = require('./api/admin');
 const render = require('./api/render');
 const shopApi = require('./api/shop');
+const shopWebhook = require('./api/shop-webhook');
 const cron = require('./api/cron');
 const { SECURITY_HEADERS } = require('./api/_lib/headers');
 
@@ -48,6 +49,12 @@ app.get('/og/:kind/:id.jpg', (req, res) => via(publicApi, { r: 'og', kind: req.p
 // APIs
 for (const r of ['posts', 'products', 'inquiry', 'google-reviews']) app.all(`/api/${r}`, via(publicApi, { r }));
 app.all('/api/admin/:route', (req, res) => via(adminApi, { r: req.params.route })(req, res));
+app.post('/api/shop/webhook', async (req, res) => {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const r = await shopWebhook.POST(new Request('http://localhost/api/shop/webhook', { method: 'POST', headers: req.headers, body: Buffer.concat(chunks) }));
+  res.status(r.status).type('json').send(await r.text());
+});
 app.all('/api/shop/:route', (req, res) => via(shopApi, { r: req.params.route })(req, res));
 app.all('/api/cron', via(cron));
 

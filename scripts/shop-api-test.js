@@ -32,6 +32,7 @@ const rz = require('../api/_lib/shop-razorpay');
 const orders = require('../api/_lib/shop-orders');
 const rental = require('../api/_lib/shop-rental');
 const shopApi = require('../api/shop');
+const shopWebhook = require('../api/shop-webhook');
 const { CSP } = require('../api/_lib/headers');
 
 // ---------- fake Razorpay ----------
@@ -111,6 +112,10 @@ function mockRes() {
 }
 /** Drive api/shop.js like the platform does. `raw` is delivered as a stream (bodyParser off). */
 async function http(method, url, raw, headers = {}) {
+  if (url === '/api/shop/webhook') {
+    const r = await shopWebhook.POST(new Request(`http://x${url}`, { method, body: raw, headers }));
+    return { status: r.status, json: await r.json(), headers: Object.fromEntries(r.headers) };
+  }
   const req = Readable.from(raw ? [Buffer.from(raw)] : []);
   Object.assign(req, { method, url, headers: { 'content-type': 'application/json', ...headers } });
   const res = mockRes();
@@ -394,6 +399,58 @@ async function http(method, url, raw, headers = {}) {
     assert.strictEqual(bad.status, 400);
     const missing = await http('POST', '/api/shop/webhook', good.raw, { 'x-razorpay-event-id': 'e-missing' });
     assert.strictEqual(missing.status, 400);
+  });
+
+  await test('Vercel body parsing: JSON routes accept a parsed body, and the webhook never goes through that handler', async () => {
+    const res = mockRes();
+    await shopApi({ method: 'POST', url: '/api/shop/quote', headers: {}, body: { items: [{ id: 'q-ok', qty: 1 }] } }, res);
+    assert.strictEqual(res.statusCode, 200);
+    const routes = require('../vercel.json').routes.filter((r) => r.src?.startsWith('/api/shop'));
+    assert.strictEqual(routes.find((r) => new RegExp(`^${r.src}$`).test('/api/shop/webhook')).dest, '/api/shop-webhook');
+  });
+
+  await test('two simultaneous retries both get the Razorpay order that was saved', async () => {
+    await addProduct('dbl', { stock: 5 });
+    const first = await place([{ id: 'dbl', qty: 1 }], { key: 'double-click-key-1' });
+    await db.query('UPDATE medico_orders SET razorpay_order_id = NULL WHERE id = $1', [first.orderId]);
+    const again = () => orders.createOrder({ idempotencyKey: 'double-click-key-1' }, 'x');
+    const [a, b] = await Promise.all([again(), again()]);
+    const saved = (await orderRow(first.orderId)).razorpay_order_id;
+    assert.strictEqual(a.razorpayOrderId, saved);
+    assert.strictEqual(b.razorpayOrderId, saved);
+    assert.strictEqual(fake.orders.get(saved).payment.capture, 'automatic');
+  });
+
+  await test('a late captured event does not undo a refund', async () => {
+    await addProduct('rfl', { stock: 2 });
+    const o = await place([{ id: 'rfl', qty: 1 }]);
+    const p = fake.pay(o.razorpayOrderId);
+    await orders.applyPayment({ razorpayOrderId: o.razorpayOrderId, payment: p });
+    Object.assign(fake.payments.get(p.id), { status: 'refunded', amount_refunded: p.amount });
+    const r = webhook('refund.processed', { refund: { entity: { payment_id: p.id } } });
+    await orders.handleWebhook(r.raw, r.headers);
+    await orders.applyPayment({ razorpayOrderId: o.razorpayOrderId, payment: { ...p, status: 'captured', amount_refunded: 0 } });
+    assert.strictEqual((await db.query('SELECT status FROM medico_payments WHERE razorpay_payment_id = $1', [p.id]))[0].status, 'refunded');
+    assert.strictEqual((await orderRow(o.orderId)).status, 'refunded');
+  });
+
+  await test('a stuck Razorpay does not hang a quote, and setup errors stay private', async () => {
+    await addProduct('slow', { stock: 2 });
+    const o = await place([{ id: 'slow', qty: 1 }]);
+    await expire(o.orderId);
+    const real = fake.fetchOrderPayments;
+    fake.fetchOrderPayments = () => new Promise(() => {});
+    const t0 = Date.now();
+    try { await orders.quote({ items: [{ id: 'slow', qty: 1 }] }); } finally { fake.fetchOrderPayments = real; }
+    assert.ok(Date.now() - t0 < 5000);
+    await orders.releaseExpired();
+    const saved = process.env.RAZORPAY_KEY_ID;
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_abcdef';
+    try {
+      const r = await http('POST', '/api/shop/order', JSON.stringify({ idempotencyKey: 'private-error-1' }));
+      assert.strictEqual(r.status, 503);
+      assert.ok(!/RAZORPAY|live/i.test(r.json.message));
+    } finally { process.env.RAZORPAY_KEY_ID = saved; }
   });
 
   await test('webhook with no secret configured refuses everything', async () => {
