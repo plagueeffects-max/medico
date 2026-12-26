@@ -240,7 +240,7 @@
   const setCounts = (d) => { state.counts = { inquiries: d.inquiries_new, orders: d.orders_new, rentals: d.rentals_new, stock: d.stock_out + d.stock_low }; };
   function renderNav(active) {
     const count = (id) => (state.counts[id] ? `<span class="count" aria-label="${state.counts[id]} new">${state.counts[id]}</span>` : '');
-    $('#nav').innerHTML = NAV.map(([id, label, group]) => `<a href="#${id}" data-nav="${id}"${group ? ' class="is-group"' : ''}${id === active ? ' aria-current="page"' : ''}>${icon(id)}<span>${label}</span>${count(id)}</a>`).join('');
+    $('#nav').innerHTML = NAV.map(([id, label, group]) => `<a href="#${id}" data-nav="${id}" title="${label}"${group ? ' class="is-group"' : ''}${id === active ? ' aria-current="page"' : ''}>${icon(id)}<span>${label}</span>${count(id)}</a>`).join('');
     const inBar = TABBAR.includes(active);
     $('#tabbar').innerHTML = TABBAR.map((id) => `<a href="#${id}"${id === active ? ' aria-current="page"' : ''}>${icon(id)}<span>${NAV.find((n) => n[0] === id)[1]}</span>${count(id)}</a>`).join('')
       + `<button type="button" data-more${inBar ? '' : ' aria-current="page"'}>${icon('more')}<span>More</span></button>`;
@@ -294,10 +294,10 @@
   });
 
   // Sidebar: collapse (desktop) and drawer (phones, opened from "More")
-  $$('[data-icon]').forEach((el) => { if (!el.querySelector('svg')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)); });
+  $$('[data-icon]').forEach((el) => { if (!el.querySelector('svg')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)); if (el.closest('.side-foot')) el.title = el.textContent.trim(); });
   // Starts collapsed on a narrow screen so the tables fit, until the person chooses
   let saved = null; try { saved = localStorage.getItem('medico_admin_collapsed'); } catch { /* private mode */ }
-  if (saved === '1' || (saved === null && innerWidth <= 1160)) $('#app').classList.add('is-collapsed');
+  if (saved === '1' || (saved === null && innerWidth > 860 && innerWidth <= 1160)) $('#app').classList.add('is-collapsed');
   $('#collapse').onclick = (e) => {
     e.preventDefault();
     const on = $('#app').classList.toggle('is-collapsed');

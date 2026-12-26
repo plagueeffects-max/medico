@@ -76,8 +76,12 @@ svg.i { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none;
 .nav a.is-group { margin-top: 12px; }
 .nav .count { margin-left: auto; font-size: 11px; font-weight: 600; min-width: 20px; padding: 1.5px 7px; border-radius: 99px; background: var(--ink); color: #fff; text-align: center; font-variant-numeric: tabular-nums; }
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 3px; padding-top: 10px; border-top: 1px solid var(--line-2); }
-.app.is-collapsed .nav a span, .app.is-collapsed .brand .brand-info, .app.is-collapsed .nav .count, .app.is-collapsed .side-foot .kbd { display: none; }
-.app.is-collapsed .nav a { justify-content: center; padding: 10px; }
+@media (min-width: 861px) {
+  /* Names stay for screen readers, waiting counts stay on the icon */
+  .app.is-collapsed .nav a span:not(.count), .app.is-collapsed .brand .brand-info { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .app.is-collapsed .nav a { justify-content: center; padding: 10px; }
+  .app.is-collapsed .nav .count { position: absolute; top: 2px; right: 2px; min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; }
+}
 
 .main { background: var(--canvas); min-width: 0; display: flex; flex-direction: column; }
 .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 14px; padding: 14px 32px; background: var(--canvas); border-bottom: 1px solid var(--line); }
@@ -915,8 +919,6 @@ body.has-savebar .toasts { bottom: 88px; }
   .side { position: fixed; z-index: 80; left: 0; top: 0; bottom: 0; width: min(300px, 86vw); background: var(--frame); transform: translateX(-100%); transition: transform .2s ease; box-shadow: var(--shadow); overflow-y: auto; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
   .app.is-menu-open .side { transform: none; }
   #nav { flex: none; overflow: visible; }
-  .app.is-collapsed .nav a span, .app.is-collapsed .brand .brand-info, .app.is-collapsed .nav-label, .app.is-collapsed .nav .count { display: revert; }
-  .app.is-collapsed .nav a { justify-content: flex-start; }
   .nav a { min-height: 48px; padding: 10px 12px; font-size: 15px; }
   .topbar { padding: 10px 16px; padding-top: calc(10px + env(safe-area-inset-top)); gap: 8px; min-height: 60px; }
   .topbar h1 { font-size: 18px; }
@@ -1093,7 +1095,7 @@ body.has-savebar .toasts { bottom: 88px; }
 .dt-menu svg.i { width: 17px; height: 17px; color: var(--muted); }
 .dt-menu .is-danger, .dt-menu .is-danger svg.i { color: var(--accent-ink); }
 .dt-tip { padding: 5px 9px; border: 0; border-radius: 7px; background: var(--ink); color: #fff; font-size: 12.5px; pointer-events: none; }
-@media (min-width: 861px) and (max-width: 1200px) {
+@media (min-width: 861px) and (max-width: 1240px) {
   .dt-extra, .dt-face { display: none; }
   .dt-table .title-cell { min-width: 130px; }
   .dt-wide { width: auto; min-width: 150px; }
