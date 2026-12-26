@@ -700,7 +700,7 @@ window.MedicoForm = {
   phone10(v) {
     const d = String(v || '').replace(/\D/g, '');
     const bare = d.length >= 14 ? d.replace(/^0091/, '') : d.length >= 12 ? d.replace(/^91/, '') : d.length === 11 ? d.replace(/^0/, '') : d;
-    return bare.slice(0, 10);
+    return d.length === 11 && bare === d ? d : bare.slice(0, 10); // 11 digits with no leading 0 is a mistake or half-typed 91: show it, do not guess
   },
   isMobile: (v) => /^[6-9]\d{9}$/.test(window.MedicoForm.phone10(v)),
   isPhone: (v) => /^[1-9]\d{9}$/.test(window.MedicoForm.phone10(v)), // landlines too: hospitals use them
@@ -709,7 +709,9 @@ window.MedicoForm = {
 };
 document.addEventListener('input', (e) => {
   if (!e.target.matches('.phone-field input')) return;
-  const digits = window.MedicoForm.phone10(e.target.value);
+  const typed = e.target.value;
+  if (/^\+9?1?\s*$/.test(typed)) return; // someone is typing +91 by hand: wait for the number
+  const digits = window.MedicoForm.phone10(typed.replace(/^\+91/, ''));
   const atEnd = e.target.selectionStart === e.target.value.length;
   if (!atEnd && digits.length <= 10 && !/[^\d ]/.test(e.target.value)) return; // editing in the middle: leave the caret alone
   e.target.value = digits.length > 5 ? `${digits.slice(0, 5)} ${digits.slice(5)}` : digits;

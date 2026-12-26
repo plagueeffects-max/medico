@@ -120,10 +120,9 @@
 .stat-label {
   display: block;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: -0.005em;
   color: #64748b;
 }
 
@@ -225,7 +224,7 @@
   border: 1px solid rgba(11, 18, 32, 0.1);
   box-shadow: 0 1px 2px rgba(11, 18, 32, 0.04);
   color: var(--ink);
-  transition: all 0.3s var(--ease);
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.2s var(--ease);
 }
 .arrow-circle .icon { width: 14px; height: 14px; }
 .product-card:hover .arrow-circle {
@@ -815,10 +814,9 @@
 }
 .insight-body { display: flex; flex: 1; flex-direction: column; gap: 8px; padding: 24px 22px; }
 .insight-tag {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: -0.005em;
   color: var(--accent);
 }
 .insight-body h3 {
@@ -884,10 +882,9 @@
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.1);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: -0.005em;
   color: #ffffff;
 }
 .insight-more-icon {

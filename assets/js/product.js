@@ -55,6 +55,13 @@
       if (!r.ok) { note.textContent = 'Your cart is full. Remove something from it first.'; return; }
       note.append(r.capped ? `You can buy up to ${cart.MAX_QTY} of one item online. ` : 'Added to your cart. ', cart.h('a', { href: '/cart.html' }, 'View cart'));
     });
+    // On phones the sticky bar leads with buying; after that it leads to the cart
+    const barQuote = document.querySelector('.mobile-bar .btn-accent');
+    if (barQuote) {
+      const buy = cart.h('button', { type: 'button', class: 'btn btn-dark' }, 'Add to cart');
+      buy.addEventListener('click', () => { add.click(); buy.replaceWith(cart.h('a', { class: 'btn btn-dark', href: '/cart.html' }, 'View cart')); });
+      barQuote.replaceWith(buy);
+    }
   }
   if (p.rentable && Number(p.rentPerDay) > 0) {
     const rent = $('pd-rent');
