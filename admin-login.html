@@ -39,6 +39,12 @@
         </div>
       </div>
 
+      <div class="field" id="code-field" hidden>
+        <label for="code">Code from your email</label>
+        <input class="input" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*">
+        <span class="hint">We sent 6 digits to the admin email. The code works for 10 minutes.</span>
+      </div>
+
       <p class="form-error" id="error" role="alert"></p>
 
       <button class="btn btn-primary login-btn" type="submit" id="submit">Sign in</button>
@@ -69,9 +75,19 @@
       toggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
       form.password.focus();
     });
+    /** Second step: only the code is on screen, so there is one thing to do. */
+    function showCode(on) {
+      document.getElementById('code-field').hidden = !on;
+      for (const el of [form.email, form.password]) el.closest('.field').hidden = on;
+      submit.textContent = on ? 'Check the code' : 'Sign in';
+      form.code.value = '';
+      (on ? form.code : form.password).focus();
+    }
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       error.textContent = '';
+      const codeStep = !document.getElementById('code-field').hidden;
+      if (codeStep && form.code.value.replace(/\D/g, '').length !== 6) { error.textContent = 'Type the 6 digits from the email.'; form.code.focus(); return; }
       if (!form.email.value.trim() || !form.password.value) { error.textContent = 'Please enter your email and password.'; (form.email.value.trim() ? form.password : form.email).focus(); return; }
       submit.classList.add('is-busy');
       submit.disabled = true;
@@ -80,19 +96,22 @@
         try {
           res = await fetch('/api/admin/login', {
             method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: form.email.value.trim(), password: form.password.value }),
+            body: JSON.stringify(codeStep ? { code: form.code.value } : { email: form.email.value.trim(), password: form.password.value }),
           });
         } catch { throw new Error('Could not reach the website. Check your internet connection and try again.'); }
         const json = await res.json().catch(() => ({}));
+        if (codeStep && res.status === 400) { showCode(false); throw new Error(json.error); }
+        if (codeStep && res.status === 401) throw new Error(json.error);
         if (res.status === 401) throw new Error('That email and password do not match. Please check them and try again.');
         if (res.status === 429) throw new Error('Too many attempts. Please wait 15 minutes and try again.');
         if (!res.ok || !json.ok) throw new Error(json.error && json.error.length < 160 && !/[{}<>]/.test(json.error) ? json.error : 'Sign-in did not work. Please try again.');
+        if (json.data && json.data.codeSent) { showCode(true); return; }
         let next = '';
         try { next = sessionStorage.getItem('medico_admin_next') || ''; sessionStorage.removeItem('medico_admin_next'); } catch { /* private mode */ }
         location.replace(`/admin${next.startsWith('#') ? next : ''}`);
       } catch (err) {
         error.textContent = err.message;
-        form.password.select();
+        (codeStep ? form.code : form.password).select();
       } finally { submit.classList.remove('is-busy'); submit.disabled = false; }
     });
   </script>

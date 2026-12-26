@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { query, transaction, hasDb } = require('./_lib/db');
 const { getQuery, pathOf, readBody, send, siteUrl } = require('./_lib/http');
 const auth = require('./_lib/auth');
+const mail = require('./_lib/shop-mail');
 const { getSettings, saveSettings, SETTINGS_DEFAULTS } = require('./_lib/settings');
 const { sanitizeArticle, sanitizeInline, countMarkers } = require('./_lib/sanitize');
 const { str, strList, slugify } = require('./_lib/text');
@@ -33,13 +34,50 @@ async function login(req, res) {
   if (!auth.secret() || !process.env.ADMIN_EMAIL) return fail(res, 'Sign-in is not set up. Add ADMIN_EMAIL and ADMIN_PASSWORD (and ADMIN_SESSION_SECRET) in Vercel.', 503);
   if (hasDb() && await auth.tooManyFails(req)) return fail(res, 'Too many attempts. Please wait 15 minutes and try again.', 429);
   const body = await readBody(req);
+  if (body.code !== undefined) return loginCode(req, res, body.code);
   if (!auth.checkCredentials(body.email, body.password)) {
     if (hasDb()) await auth.recordFail(req).catch(() => {});
     await new Promise((r) => setTimeout(r, 700)); // slow down guessing
     return fail(res, 'That email or password is not right.', 401);
   }
+  if (!codeRequired()) return signIn(req, res);
+  if (await auth.codeLimit('code-sent')) return fail(res, 'Too many codes were sent. Please wait 15 minutes and try again.', 429);
+  await auth.codeCount('code-sent');
+  const code = auth.newCode();
+  const challenge = auth.createChallenge(code);
+  try {
+    await mail.send(`login-${challenge.id}`, {
+      to: process.env.ADMIN_EMAIL, subject: 'Your Medico admin sign-in code',
+      text: `Your code is ${code}. It works for 10 minutes.\n\nIf you did not just sign in, someone has your password. Change ADMIN_PASSWORD in Vercel now.`,
+    });
+  } catch (err) {
+    console.error('[admin login] code email', err.message);
+    return fail(res, 'The sign-in code could not be sent. Please try again in a minute.', 502);
+  }
+  res.setHeader('Set-Cookie', auth.cookieHeader(challenge.token, auth.CODE_AGE, auth.CODE_COOKIE));
+  return ok(res, { codeSent: true });
+}
+
+/** On as soon as email works. ADMIN_EMAIL_CODE=off is the way back in if the mail service ever fails. */
+const codeRequired = () => hasDb() && mail.configured() && process.env.ADMIN_EMAIL_CODE !== 'off';
+
+async function loginCode(req, res, code) {
+  const challenge = auth.readChallenge(req);
+  if (!challenge) return fail(res, 'That code has expired. Sign in again to get a new one.', 400);
+  if (await auth.codeLimit('code-try')) return fail(res, 'Too many attempts. Please wait 15 minutes and try again.', 429);
+  // Counted before the check, so tries sent at the same moment all count
+  await auth.codeCount('code-try');
+  if (!auth.codeMatches(challenge, code)) {
+    await auth.recordFail(req).catch(() => {});
+    return fail(res, 'That code is not right. Check the newest email.', 401);
+  }
+  await auth.clearCodes().catch(() => {});
+  return signIn(req, res);
+}
+
+async function signIn(req, res) {
   if (hasDb()) await auth.clearFails(req).catch(() => {});
-  res.setHeader('Set-Cookie', auth.cookieHeader(auth.createToken(process.env.ADMIN_EMAIL), auth.MAX_AGE));
+  res.setHeader('Set-Cookie', [auth.cookieHeader(auth.createToken(process.env.ADMIN_EMAIL), auth.MAX_AGE), auth.cookieHeader('', 0, auth.CODE_COOKIE)]);
   return ok(res, { email: process.env.ADMIN_EMAIL });
 }
 const logout = (req, res) => { res.setHeader('Set-Cookie', auth.cookieHeader('', 0)); return ok(res); };
@@ -370,6 +408,7 @@ function setupChecks() {
   return [
     { label: 'Database connected', done: hasDb(), fix: 'Add DATABASE_URL in Vercel.' },
     { label: 'Admin sign-in configured', done: Boolean(process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD), fix: 'Add ADMIN_EMAIL and ADMIN_PASSWORD in Vercel.' },
+    { label: 'Emailed sign-in code', done: codeRequired(), fix: 'Add RESEND_API_KEY and SHOP_MAIL_FROM. After that every sign-in also asks for a code sent to the admin email. ADMIN_EMAIL_CODE=off switches it off.' },
     { label: 'Separate session secret', done: Boolean(process.env.ADMIN_SESSION_SECRET), fix: 'Add ADMIN_SESSION_SECRET (long random text). Without it sessions are signed with a key derived from the password.' },
     { label: 'AI writer key', done: aiConfigured(), fix: 'AI writer not configured: add GROQ_API_KEY (console.groq.com).' },
     { label: 'Daily stock clean-up', done: Boolean(process.env.CRON_SECRET), fix: 'Add CRON_SECRET in Vercel so stock held by unpaid orders is also released once a day.' },

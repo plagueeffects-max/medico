@@ -36,8 +36,8 @@ function verifyToken(token) {
   } catch { return null; }
 }
 
-const cookieHeader = (value, maxAge) =>
-  `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${process.env.VERCEL ? '; Secure' : ''}`;
+const cookieHeader = (value, maxAge, name = COOKIE) =>
+  `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${process.env.VERCEL ? '; Secure' : ''}`;
 
 const session = (req) => verifyToken(cookies(req)[COOKIE]);
 
@@ -51,6 +51,37 @@ function checkCredentials(email, password) {
   return okEmail && okPass;
 }
 
+/* ---- Second step: a 6-digit code by email. The challenge cookie is signed with its own prefix, so it can never pass as a session. ---- */
+const CODE_COOKIE = 'medico_admin_code';
+const CODE_AGE = 10 * 60; // seconds
+const codeSign = (payload) => sign(`code:${payload}`);
+const codeHash = (id, code) => sign(`code-value:${id}:${code}`);
+
+function createChallenge(code) {
+  const id = crypto.randomBytes(12).toString('hex');
+  const payload = Buffer.from(JSON.stringify({ id, h: codeHash(id, code), exp: Date.now() + CODE_AGE * 1000 })).toString('base64url');
+  return { id, token: `${payload}.${codeSign(payload)}` };
+}
+function readChallenge(req) {
+  const [payload, sig] = String(cookies(req)[CODE_COOKIE] || '').split('.');
+  if (!payload || !sig || !secret() || !same(sig, codeSign(payload))) return null;
+  try {
+    const c = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return Date.now() < c.exp ? c : null;
+  } catch { return null; }
+}
+const codeMatches = (challenge, code) => same(challenge.h, codeHash(challenge.id, String(code).replace(/\D/g, '')));
+const newCode = () => String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+
+/** Counted for everyone together, not per IP: only someone with the password gets this far, so many addresses must not mean many tries. */
+const CODE_LIMITS = { 'code-try': 6, 'code-sent': 6 };
+async function codeLimit(kind) {
+  const [{ n }] = await query(`SELECT count(*)::int AS n FROM medico_login_attempts WHERE ip_hash = $1 AND created_at > now() - interval '15 minutes'`, [kind]);
+  return n >= CODE_LIMITS[kind];
+}
+const codeCount = (kind) => query('INSERT INTO medico_login_attempts (ip_hash) VALUES ($1)', [kind]);
+const clearCodes = () => query(`DELETE FROM medico_login_attempts WHERE ip_hash IN ('code-try', 'code-sent')`);
+
 async function tooManyFails(req) {
   const [{ n }] = await query(`SELECT count(*)::int AS n FROM medico_login_attempts WHERE ip_hash = $1 AND created_at > now() - interval '15 minutes'`, [ipHash(req)]);
   return n >= MAX_FAILS;
@@ -62,7 +93,7 @@ async function recordFail(req) {
 }
 const clearFails = (req) => query('DELETE FROM medico_login_attempts WHERE ip_hash = $1', [ipHash(req)]);
 
-module.exports = { COOKIE, MAX_AGE, secret, createToken, verifyToken, cookieHeader, session, checkCredentials, tooManyFails, recordFail, clearFails };
+module.exports = { CODE_COOKIE, CODE_AGE, createChallenge, readChallenge, codeMatches, newCode, codeLimit, codeCount, clearCodes, COOKIE, MAX_AGE, secret, createToken, verifyToken, cookieHeader, session, checkCredentials, tooManyFails, recordFail, clearFails };
 
 if (require.main === module) {
   const assert = require('assert');
@@ -73,5 +104,10 @@ if (require.main === module) {
   assert(!verifyToken('x.y'));
   const expired = Buffer.from(JSON.stringify({ sub: 'a', exp: Date.now() - 1 })).toString('base64url');
   assert(!verifyToken(`${expired}.${sign(expired)}`));
+  const c = createChallenge('123456');
+  assert(!verifyToken(c.token)); // a challenge is not a session
+  const asReq = (v) => ({ headers: { cookie: `${CODE_COOKIE}=${v}` } });
+  assert(codeMatches(readChallenge(asReq(c.token)), '123 456') && !codeMatches(readChallenge(asReq(c.token)), '123457'));
+  assert(!readChallenge(asReq(t)));
   console.log('auth ok');
 }

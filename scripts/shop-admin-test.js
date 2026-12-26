@@ -61,10 +61,10 @@ async function test(name, fn) {
 const COOKIE = `medico_admin=${auth.createToken(process.env.ADMIN_EMAIL)}`;
 function mockRes() { return { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, getHeader(k) { return this.headers[k.toLowerCase()]; }, end(b) { this.body = b; } }; }
 /** One admin request through api/admin.js. `login: false` sends no session. */
-async function call(method, route, body, { login = true, qs = '' } = {}) {
+async function call(method, route, body, { login = true, qs = '', cookie = COOKIE } = {}) {
   const raw = body === undefined ? '' : JSON.stringify(body);
   const req = Readable.from(raw ? [Buffer.from(raw)] : []);
-  Object.assign(req, { method, url: `/api/admin/${route}${qs}`, headers: { 'content-type': 'application/json', host: 'x.test', ...(login ? { cookie: COOKIE } : {}) } });
+  Object.assign(req, { method, url: `/api/admin/${route}${qs}`, headers: { 'content-type': 'application/json', host: 'x.test', ...(login ? { cookie } : {}) } });
   const res = mockRes();
   await admin(req, res);
   const json = /json/.test(res.headers['content-type'] || '') ? JSON.parse(res.body || '{}') : null;
@@ -723,6 +723,44 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.strictEqual(typeof shopApi, 'function');
   });
 
+  await test('sign-in: once email works, the password alone is not enough', async () => {
+    const creds = { email: process.env.ADMIN_EMAIL, password: process.env.ADMIN_PASSWORD };
+    const was = globalThis.fetch;
+    const clear = () => db.query("DELETE FROM medico_login_attempts");
+    const cookieOf = (r, name) => [].concat(r.headers['set-cookie'] || []).map((c) => c.split(';')[0]).find((c) => c.startsWith(`${name}=`) && c.length > name.length + 1);
+    let sent = [];
+    try {
+      await clear();
+      assert.ok(cookieOf(await call('POST', 'login', creds, { login: false }), 'medico_admin'), 'without email set up, the password signs in');
+      process.env.RESEND_API_KEY = 're_test'; process.env.SHOP_MAIL_FROM = 'a@b.test';
+      globalThis.fetch = async (u, o) => { sent.push(JSON.parse(o.body)); return { ok: true }; };
+      const first = await call('POST', 'login', creds, { login: false });
+      assert.ok(first.data.codeSent && !cookieOf(first, 'medico_admin'), 'no session yet');
+      assert.strictEqual(sent[0].to, process.env.ADMIN_EMAIL);
+      const code = sent[0].text.match(/\b\d{6}\b/)[0];
+      assert.ok(!JSON.stringify(first.headers).includes(code) && !JSON.stringify(first.json).includes(code), 'the code is only in the email');
+      const cookie = cookieOf(first, 'medico_admin_code');
+      assert.strictEqual((await call('GET', 'me', undefined, { cookie: cookie.replace('medico_admin_code', 'medico_admin') })).status, 401);
+      const wrong = String((Number(code) + 1) % 1e6).padStart(6, '0');
+      await rejected(call('POST', 'login', { code: wrong }, { cookie }), 401);
+      await rejected(call('POST', 'login', { code }, { login: false }), 400);
+      const done = await call('POST', 'login', { code }, { cookie });
+      assert.strictEqual((await call('GET', 'me', undefined, { cookie: cookieOf(done, 'medico_admin') })).status, 200);
+      const again = await call('POST', 'login', creds, { login: false });
+      const c2 = cookieOf(again, 'medico_admin_code'); const code2 = sent[1].text.match(/\b\d{6}\b/)[0];
+      const tries = await Promise.all(Array.from({ length: 6 }, (_, i) => call('POST', 'login', { code: String((Number(code2) + 1 + i) % 1e6).padStart(6, '0') }, { cookie: c2 })));
+      assert.ok(tries.every((r) => r.status === 401));
+      await rejected(call('POST', 'login', { code: code2 }, { cookie: c2 }), 429);
+      await clear();
+      globalThis.fetch = async () => ({ ok: false, status: 500 });
+      await rejected(call('POST', 'login', creds, { login: false }), 502);
+      process.env.ADMIN_EMAIL_CODE = 'off';
+      assert.ok(cookieOf(await call('POST', 'login', creds, { login: false }), 'medico_admin'), 'the off switch lets the owner back in');
+    } finally {
+      globalThis.fetch = was; await clear();
+      delete process.env.RESEND_API_KEY; delete process.env.SHOP_MAIL_FROM; delete process.env.ADMIN_EMAIL_CODE;
+    }
+  });
   console.log(`\n${passed} passed, ${failed} failed`);
   await db.close();
   process.exit(failed ? 1 : 0);
