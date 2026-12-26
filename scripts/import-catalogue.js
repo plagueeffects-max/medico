@@ -111,7 +111,7 @@ function loadSource() {
       index: i,
       source_id: text(p._id),
       id: slug,
-      title: trim(p.name),
+      title: trim(p.name).replace('Cy;linder', 'Cylinder'), // typo in the old site's data
       category,
       subcategory,
       sourceCategories: cs.map((c) => trim(c && c.name)).join(' / '),
