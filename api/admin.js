@@ -12,9 +12,10 @@ const { PAGES, copyFields } = require('./_lib/html-edit');
 const { pingIndexNow, postPaths } = require('./_lib/indexnow');
 const { configured: aiConfigured } = require('./_lib/ai/groq');
 const { typeCatalogue, typeById } = require('./_lib/ai/blog-types');
-const { inferDetails, makeOutline, writeDraft, analyse, withDisclaimer, CATEGORIES } = require('./_lib/ai/writer');
-const { saveDraft, startRun, endRun, recentTitles, uniqueSlug, runAuto, BUDGET_MS } = require('./_lib/ai/pipeline');
+const { inferDetails, makeOutline, writeDraft, improveDraft, analyse, withDisclaimer, CATEGORIES } = require('./_lib/ai/writer');
+const { saveDraft, saveImproved, startRun, endRun, recentTitles, uniqueSlug, BUDGET_MS } = require('./_lib/ai/pipeline');
 const { freshNews } = require('./_lib/ai/news');
+const { catalogueFacts } = require('./_lib/ai/facts');
 const shop = require('./_lib/shop-admin');
 const { searchCovers, saveCover } = require('./_lib/ai/images');
 
@@ -54,7 +55,6 @@ async function overview(req, res) {
       (SELECT count(*)::int FROM medico_blog_posts WHERE status = 'draft' OR (ai_generated AND reviewed_at IS NULL)) AS posts_waiting,
       (SELECT count(*)::int FROM medico_products WHERE is_visible) AS products_live,
       (SELECT count(*)::int FROM medico_products) AS products_total,
-      (SELECT count(*)::int FROM medico_blog_topics WHERE is_active) AS topics,
       (SELECT count(*)::int FROM medico_media) AS pictures,
       (SELECT COALESCE(sum(bytes), 0)::bigint FROM medico_media) AS picture_bytes,
       (SELECT count(*)::int FROM medico_site_copy) AS copy_overrides`);
@@ -63,7 +63,7 @@ async function overview(req, res) {
   const inquiries = await query(`SELECT id, name, phone, interest, status, created_at FROM medico_inquiries ORDER BY created_at DESC LIMIT 5`);
   const daily = await query(`SELECT to_char(d, 'YYYY-MM-DD') AS day, (SELECT count(*)::int FROM medico_inquiries WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = d) AS n
     FROM generate_series((now() AT TIME ZONE 'Asia/Kolkata')::date - 13, (now() AT TIME ZONE 'Asia/Kolkata')::date, interval '1 day') AS d`);
-  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, daily, ai: aiConfigured(), cron: Boolean(process.env.CRON_SECRET) });
+  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, daily, ai: aiConfigured() });
 }
 
 /* ---------------- posts ---------------- */
@@ -187,26 +187,10 @@ async function preview(req, res) {
 }
 
 /* ---------------- AI writer ---------------- */
-async function topics(req, res, q) {
-  if (req.method === 'GET') return ok(res, await query('SELECT * FROM medico_blog_topics ORDER BY is_active DESC, created_at ASC'));
-  if (req.method === 'DELETE') { await query('DELETE FROM medico_blog_topics WHERE id = $1', [q.id]); return ok(res); }
-  const b = await readBody(req);
-  const keyword = str(b.keyword, 160);
-  if (keyword.length < 2) return fail(res, 'Please type a topic.');
-  const type = typeById(b.blog_type) ? b.blog_type : null;
-  if (req.method === 'POST') {
-    const rows = await query('INSERT INTO medico_blog_topics (keyword, notes, blog_type) VALUES ($1, $2, $3) RETURNING *', [keyword, str(b.notes, 1000), type]);
-    return ok(res, rows[0]);
-  }
-  const rows = await query('UPDATE medico_blog_topics SET keyword = $2, notes = $3, blog_type = $4, is_active = $5, cover_image = NULLIF($6, \'\') WHERE id = $1 RETURNING *',
-    [str(b.id, 40), keyword, str(b.notes, 1000), type, bool(b.is_active, true), str(b.cover_image, 500)]);
-  return ok(res, rows[0]);
-}
-
 async function writer(req, res) {
   if (req.method === 'GET') {
     const runs = await query(`SELECT r.*, p.slug, p.title, p.status AS post_status FROM medico_blog_runs r LEFT JOIN medico_blog_posts p ON p.id = r.post_id ORDER BY r.created_at DESC LIMIT 40`);
-    return ok(res, { runs, types: typeCatalogue(), configured: aiConfigured(), cron: Boolean(process.env.CRON_SECRET), categories: CATEGORIES });
+    return ok(res, { runs, types: typeCatalogue(), configured: aiConfigured(), categories: CATEGORIES });
   }
   if (!aiConfigured()) return fail(res, 'AI writer not configured: add GROQ_API_KEY.', 503);
   const b = await readBody(req);
@@ -216,39 +200,48 @@ async function writer(req, res) {
   const details = b.details && typeof b.details === 'object' ? Object.fromEntries(Object.entries(b.details).map(([k, v]) => [k, str(v, 4000)])) : {};
   const guessed = strList(b.guessed, 20, 60);
   const topic = str(b.topic, 200) || str(b.keywords, 200) || details.keyword || '';
+  const newsIn = Array.isArray(b.news) ? b.news.filter((n) => n && /^https:\/\//.test(n.url)).slice(0, 6).map((n) => ({ title: str(n.title, 300), url: str(n.url, 1000), source: str(n.source, 120), published: str(n.published, 60), snippet: str(n.snippet, 400) })) : null;
+  const facts = await catalogueFacts(`${topic} ${details.keyword || ''}`);
 
   // Fill details from loose keywords (also picks the type when none was chosen)
   if (b.action === 'infer') {
     const keywords = str(b.keywords, 1000);
     if (keywords.length < 2) return fail(res, 'Type a few words to write about.');
-    return ok(res, await inferDetails({ keywords, typeId, settings, deadline }));
+    return ok(res, await inferDetails({ keywords, typeId, facts, settings, deadline }));
   }
-  if (!typeId && b.action !== 'auto') return fail(res, 'Choose a blog type first (or let the AI pick from keywords).');
+  if (!typeId) return fail(res, 'Choose a blog type first (or let the AI pick from keywords).');
 
   if (b.action === 'outline') {
     const news = b.useNews ? await freshNews(`${topic} ${settings.blog_region}`).catch(() => []) : [];
-    const outline = await makeOutline({ typeId, details, guessed, settings, recentTitles: await recentTitles(), news, deadline });
+    const outline = await makeOutline({ typeId, details, guessed, settings, facts, recentTitles: await recentTitles(), news, deadline });
     return ok(res, { outline, news });
   }
 
   if (b.action === 'write') {
-    const runId = await startRun('manual', topic, typeId);
+    const runId = await startRun(topic, typeId);
     try {
-      const news = Array.isArray(b.news) ? b.news.filter((n) => n && /^https:\/\//.test(n.url)).slice(0, 6).map((n) => ({ title: str(n.title, 300), url: str(n.url, 1000), source: str(n.source, 120), published: str(n.published, 60), snippet: str(n.snippet, 400) }))
-        : b.useNews ? await freshNews(`${topic} ${settings.blog_region}`).catch(() => []) : [];
+      const news = newsIn || (b.useNews ? await freshNews(`${topic} ${settings.blog_region}`).catch(() => []) : []);
       const outline = b.outline && Array.isArray(b.outline.sections) ? b.outline : null;
-      const draft = await writeDraft({ typeId, details, guessed, outline, settings, recentTitles: await recentTitles(), news, deadline });
-      const saved = await saveDraft({ draft, typeId, topic, outline, news, publish: false, postId: str(b.postId, 100) || null, deadline });
-      await endRun(runId, 'draft', `Draft "${draft.title}" saved for review.`, { postId: saved.id });
-      return ok(res, { ...saved, checks: draft.checks });
+      const draft = await writeDraft({ typeId, details, guessed, outline, settings, facts, recentTitles: await recentTitles(), news, deadline });
+      const saved = await saveDraft({ draft, typeId, topic, outline, news, postId: str(b.postId, 100) || null, deadline });
+      await endRun(runId, 'draft', `Draft "${draft.title}" saved for review.`, saved.id);
+      return ok(res, { ...saved, news, checks: draft.checks });
     } catch (err) {
       await endRun(runId, 'failed', err.message).catch(() => {});
       return fail(res, err.message, 502);
     }
   }
 
-  // Run the daily automatic job now (same rules as the schedule, including one per day)
-  if (b.action === 'auto') return ok(res, await runAuto());
+  // Check the saved draft and correct it. The draft is already safe, so a failure here loses nothing.
+  if (b.action === 'improve') {
+    const id = str(b.postId, 100);
+    const [post] = await query('SELECT content FROM medico_blog_posts WHERE id = $1 AND ai_generated AND reviewed_at IS NULL', [id]);
+    if (!post) return fail(res, 'That draft no longer exists.', 404);
+    try {
+      const better = await improveDraft({ content: post.content, details, guessed, facts, news: newsIn || [], settings, deadline });
+      return ok(res, { improved: Boolean(better) && await saveImproved(id, post.content, better) });
+    } catch (err) { return fail(res, err.message, 502); }
+  }
   return fail(res, 'Unknown writer action.');
 }
 
@@ -375,7 +368,7 @@ function setupChecks() {
     { label: 'Admin sign-in configured', done: Boolean(process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD), fix: 'Add ADMIN_EMAIL and ADMIN_PASSWORD in Vercel.' },
     { label: 'Separate session secret', done: Boolean(process.env.ADMIN_SESSION_SECRET), fix: 'Add ADMIN_SESSION_SECRET (long random text). Without it sessions are signed with a key derived from the password.' },
     { label: 'AI writer key', done: aiConfigured(), fix: 'AI writer not configured: add GROQ_API_KEY (console.groq.com).' },
-    { label: 'Daily schedule protected', done: Boolean(process.env.CRON_SECRET), fix: 'Add CRON_SECRET in Vercel so the daily article can run.' },
+    { label: 'Daily stock clean-up', done: Boolean(process.env.CRON_SECRET), fix: 'Add CRON_SECRET in Vercel so stock held by unpaid orders is also released once a day.' },
     { label: 'Site address', done: Boolean(process.env.SITE_URL), fix: `Add SITE_URL (currently using ${siteUrl()}).` },
     { label: 'IndexNow pings', done: Boolean(process.env.INDEXNOW_KEY), fix: 'Optional: add INDEXNOW_KEY (32 hex characters) to tell Bing about new articles.' },
     { label: 'Pexels photos', done: Boolean(process.env.PEXELS_API_KEY), fix: 'Optional: add PEXELS_API_KEY for more cover photo choices.' },
@@ -388,7 +381,6 @@ async function settings(req, res, q, user) {
   const shopPatch = Object.fromEntries(Object.entries(b).filter(([k]) => shop.SHOP_KEYS.includes(k)));
   for (const k of shop.SHOP_KEYS) delete b[k];
   if (Object.keys(shopPatch).length) await shop.saveShopSettings(shopPatch, user.sub);
-  if (typeof b.blog_every_days === 'number') b.blog_every_days = Math.min(30, Math.max(1, Math.round(b.blog_every_days)));
   if (!['short', 'medium', 'long'].includes(b.blog_length)) delete b.blog_length;
   if (Array.isArray(b.same_as)) b.same_as = b.same_as.filter((u) => /^https:\/\//.test(u)).slice(0, 20).map((u) => str(u, 300));
   for (const [k, v] of Object.entries(b)) if (typeof v === 'string') b[k] = v.trim().slice(0, 1000);
@@ -466,7 +458,7 @@ async function shopSettings(req, res, q, user) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-settings': shopSettings, login, logout, me, overview, posts, preview, topics, writer, covers, products, inquiries, media, settings, copy };
+const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-settings': shopSettings, login, logout, me, overview, posts, preview, writer, covers, products, inquiries, media, settings, copy };
 const PUBLIC = new Set(['login', 'logout']);
 
 /** Same-origin check for state-changing requests (SameSite=Lax plus this blocks CSRF). */

@@ -225,20 +225,6 @@ async function schema() {
     created_at TIMESTAMPTZ DEFAULT now()
   )`);
 
-  await q(`CREATE TABLE IF NOT EXISTS medico_blog_topics (
-    id VARCHAR(40) PRIMARY KEY DEFAULT md5(random()::text || clock_timestamp()::text),
-    keyword VARCHAR(160) NOT NULL,
-    notes TEXT NOT NULL DEFAULT '',
-    blog_type VARCHAR(40),
-    is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    times_used INT NOT NULL DEFAULT 0,
-    last_used_at TIMESTAMPTZ,
-    cover_image VARCHAR(500),
-    created_at TIMESTAMPTZ DEFAULT now()
-  )`);
-  await q(`CREATE UNIQUE INDEX IF NOT EXISTS idx_medico_blog_topics_keyword ON medico_blog_topics(lower(keyword))`);
-
-  // run_day is unique: at most one automatic article per day; failed runs clear it so a retry is allowed
   await q(`CREATE TABLE IF NOT EXISTS medico_blog_runs (
     id VARCHAR(40) PRIMARY KEY DEFAULT md5(random()::text || clock_timestamp()::text),
     run_day DATE UNIQUE,
@@ -332,8 +318,6 @@ async function schema() {
 
 async function starterContent() {
   const { defaultBlogs } = loadBrowserData('assets/js/blog-data.js', ['defaultBlogs']);
-  const { ProductsDB } = loadBrowserData('assets/js/products-data.js', ['ProductsDB']);
-  const defaultProducts = (ProductsDB && ProductsDB.defaultProducts) || [];
 
   for (const b of defaultBlogs || []) {
     const slug = /^\d+$/.test(b.id) ? slugify(b.title) : slugify(b.id);
@@ -349,30 +333,6 @@ async function starterContent() {
     );
   }
 
-  for (const [i, p] of defaultProducts.entries()) {
-    await q(
-      `INSERT INTO medico_products (id, title, category, brand, price, original_price, stock, description, main_image, features, sort_order)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11) ON CONFLICT DO NOTHING`,
-      [p.id, p.title, p.category || '', p.brand || '', p.price ?? null, p.originalPrice ?? null, p.stock || 'In Stock',
-       p.description || '', rootPath(p.mainImage), JSON.stringify(p.features || []), i + 1]
-    );
-  }
-
-  const topics = [
-    ['Oxygen therapy at home', 'Choosing and running an oxygen concentrator at home, cylinders as backup, service and filters', 'problem-solution'],
-    ['CPAP and sleep apnoea', 'What CPAP/BiPAP does, mask fit, humidifiers, cleaning; diagnosis is by a doctor', 'guide'],
-    ['AMC and biomedical maintenance', 'Annual maintenance contracts, preventive maintenance, calibration for hospitals in J&K', 'guide'],
-    ['Setting up an ICU', 'Equipment checklist for new ICU beds: monitors, ventilators, infusion, power backup', 'list'],
-    ['Anaesthesia workstation care', 'Daily checks, leak tests, vaporiser care, servicing schedule', 'how-to'],
-    ['NABH equipment readiness', 'Equipment records, calibration certificates and maintenance logs hospitals keep ready for NABH', 'how-to'],
-    ['Winter power backup for oxygen concentrators in Kashmir', 'Power cuts in winter, UPS/inverter sizing, cylinder backup, safe placement', 'problem-solution'],
-    ['Patient monitors for clinics and nursing homes', 'Parameters, modularity, central station, service support', 'comparison'],
-    ['Defibrillators and AEDs', 'AED vs manual defibrillator, where to place AEDs, battery and pad checks', 'comparison'],
-    ['Home care equipment for elderly patients', 'Oxygen, suction, nebulisers, hospital beds; buying vs renting', 'list'],
-  ];
-  for (const [keyword, notes, type] of topics) {
-    await q(`INSERT INTO medico_blog_topics (keyword, notes, blog_type) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [keyword, notes, type]);
-  }
 }
 
 async function setup() {

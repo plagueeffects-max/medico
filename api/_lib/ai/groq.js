@@ -11,7 +11,7 @@ function parseJson(text) {
   return JSON.parse(json);
 }
 
-async function call(model, system, user, maxTokens, timeoutMs) {
+async function call(model, system, user, { maxTokens, timeoutMs, deadline, effort }) {
   const body = {
     model,
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
@@ -19,17 +19,18 @@ async function call(model, system, user, maxTokens, timeoutMs) {
     max_completion_tokens: maxTokens,
     response_format: { type: 'json_object' },
   };
-  if (model.startsWith('openai/gpt-oss')) Object.assign(body, { reasoning_effort: 'low', include_reasoning: false });
+  if (model.startsWith('openai/gpt-oss')) Object.assign(body, { reasoning_effort: effort, include_reasoning: false });
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(ENDPOINT, {
       method: 'POST',
       headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY.trim()}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(Math.max(1000, Math.min(timeoutMs, deadline - Date.now() - 2000))),
     });
     if (res.status === 429 && attempt === 0) {
       const wait = Number(res.headers.get('retry-after'));
-      if (wait > 0 && wait <= 10) { await new Promise((r) => setTimeout(r, wait * 1000)); continue; }
+      // Waiting for the chosen model beats falling back to a weaker one, if there is still time to write
+      if (wait > 0 && wait <= 20 && Date.now() + wait * 1000 + 20000 < deadline) { await new Promise((r) => setTimeout(r, wait * 1000)); continue; }
     }
     if (!res.ok) {
       const detail = (await res.text().catch(() => '')).slice(0, 200);
@@ -44,7 +45,7 @@ async function call(model, system, user, maxTokens, timeoutMs) {
  * Ask for a JSON object. Tries the preferred model, then the fallbacks; a reply that is
  * not valid JSON (or fails `accept`) counts as a failure and moves to the next model.
  */
-async function askJson({ model, system, user, maxTokens = 4000, timeoutMs = 28000, accept = () => true, deadline = Infinity }) {
+async function askJson({ model, system, user, maxTokens = 4000, timeoutMs = 28000, accept = () => true, deadline = Date.now() + 120000, effort = 'low' }) {
   if (!configured()) throw new Error('AI writer not configured: add GROQ_API_KEY.');
   const models = [...new Set([model, ...FALLBACK_MODELS].filter(Boolean))];
   let lastError;
@@ -52,7 +53,7 @@ async function askJson({ model, system, user, maxTokens = 4000, timeoutMs = 2800
     const left = deadline - Date.now();
     if (left < 8000) break;
     try {
-      const raw = parseJson(await call(m, system, user, maxTokens, Math.min(timeoutMs, left - 2000)));
+      const raw = parseJson(await call(m, system, user, { maxTokens, timeoutMs, deadline, effort }));
       if (accept(raw)) return { raw, model: m };
       lastError = new Error('The AI reply was incomplete.');
     } catch (err) {

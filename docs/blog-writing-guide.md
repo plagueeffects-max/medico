@@ -2,6 +2,10 @@
 
 Source: owner's Google Doc "Blog-Writing-Prompts-Pack" (AdsCult). Six prompts, one per blog type, plus a setup prompt with writing rules that apply to every draft. The AI writer in `api/_lib/ai/` is built from this file; change the rules here first, then the prompt.
 
+Articles are written only when someone asks for one in Admin > AI writer. Nothing is written on a schedule.
+
+Before writing, the writer is given the products from our own catalogue that match the keywords (name, brand, description and link; never price, rent or stock). After writing, the draft is checked for made-up prices, models and numbers, for length and for stiff wording, and the AI corrects what was found. A person reviews every draft.
+
 ## Blog types
 
 | Type | Use it for |
@@ -30,7 +34,7 @@ Details: problem keyword; reader's situation and pain in their own words; root c
 
 ### 3. List Article
 Details: keyword; reader's goal; selection criteria; items (number, name, key facts, best for, limitation, source, date checked); ordering logic; our relationship to any item (own product / affiliate / none); internal links and CTA.
-- Title uses the real item count. State selection criteria in the first third. Disclose relationship near the top. Same structure for every item: what it is, best for, limitation, one supporting fact, source. Explain the order in two sentences before the list. Only supplied items; never pad to a round number. Date next to every price or feature. Never invent prices, features, rankings or ratings; flag anything unverified. Short closing section on how to choose by reader type, no new facts.
+- Title uses the real item count. State selection criteria in the first third. Disclose relationship near the top. Same structure for every item: what it is, best for, limitation, one supporting fact, source. Explain the order in two sentences before the list. Only supplied items; never pad to a round number. Never invent prices, features, rankings or ratings; leave out what is not known. Short closing section on how to choose by reader type, no new facts.
 - End with a table of all items with best-for and limitation.
 
 ### 4. Case Study
@@ -40,12 +44,12 @@ Details: client (name, industry, size, approval to be named yes/no); starting si
 
 ### 5. Comparison Post
 Details: comparison keyword (X vs Y); reader types; criteria; options (name, pricing, key features, strengths, weaknesses, best for, source, date checked); our relationship; CTA wording.
-- Disclose relationship in the first three paragraphs. Open with a short verdict by reader type, no single winner for everyone. One table comparing every option on the same criteria. Date next to each price and feature. State our own weaknesses as plainly as competitors'. Section on who should pick which. Unverified cells say "Unverified". Neutral tone; no "best overall" unless supported.
-- Check: list every "Unverified" cell.
+- Disclose relationship in the first three paragraphs. Open with a short verdict by reader type, no single winner for everyone. One table comparing every option on the same criteria. Leave out any row or column without supplied facts. State a weakness only when the details supply it. Section on who should pick which. Neutral tone; no "best overall" unless supported.
+- Check: list anything left out for lack of facts.
 
 ### 6. How-To Guide
 Details: keyword (how to ...); reader's starting point; requirements (tools, access, time, cost); steps (action, expected result, common mistake, fix); screenshots/examples per step; how to check the whole task worked.
-- Outline: steps as action headings. Requirements before step one. Each step one clear action followed by its expected result. Common mistake and fix under the step where it happens. Screenshot under its step. Do not skip or add steps. End with how to check the whole task succeeded. FAQs only from questions raised in the details.
+- Outline: steps as action headings. Requirements before step one. Each step one clear action followed by its expected result. Common mistake and fix under the step where it happens. Screenshot under its step. Follow the supplied steps exactly; if none are supplied, keep to steps the equipment's user manual would agree with and tell the reader to follow the manual. End with how to check the whole task succeeded. FAQs only from questions raised in the details.
 - Check: step count matches details; flag any step with no expected result.
 
 ## Writing rules (setup prompt, apply to every draft)
@@ -57,7 +61,7 @@ PROCESS
 
 SENTENCES
 - 6 to 20 words. Complex factual statements may reach 25. Split anything longer.
-- Never 3 to 5 word sentences, except one three-word punchy line in the whole piece.
+- Avoid 3 to 5 word sentences.
 - Vary sentence openings. Never start three sentences in a row with the same word.
 - One point per paragraph.
 - Only people are the subject of an action ("Teams execute better when the plan is clear", not "Clarity drives execution").
@@ -78,7 +82,7 @@ KEYWORDS AND LINKS
 - Primary keyword in the first 100 words and in the H1.
 - Flow first; drop a keyword that disturbs the sentence.
 - Never two keywords in the same paragraph.
-- Each internal link once, in its assigned section, never two in one paragraph.
+- Each internal link once, in its assigned section, never two in one paragraph. Link a product from our list where it is first named.
 
 OPENING AND CLOSING
 - Intro entry point fits the topic: a hook, the problem, a direct answer, or a short scenario.
@@ -87,9 +91,13 @@ OPENING AND CLOSING
 - FAQs: 2 to 4 sentences per answer, plain language.
 
 HONESTY
-- Use only supplied facts, numbers, quotes and examples.
+- Use only supplied facts, numbers, quotes and examples. General knowledge that any nurse or biomedical engineer would agree with is fine, in plain words and without figures.
+- Name an equipment model only if it is in the supplied product list or details. Never invent a model, a specification or a date something was checked.
+- Never state a price, rent, discount, delivery time or response time unless the details supply it. Invite the reader to ask for a quotation instead.
+- Never invent our limits or what competitors offer.
+- If a fact is missing, leave the sentence out. Never mention these rules or the missing fact in the article.
 - Mark anything that needs support as [NEEDS SOURCE].
-- If a sentence cannot be written specifically because data is missing, insert:
+- Only when the article cannot do its job without a missing detail, insert this once (never inside a table):
   [FLAG: Writer input needed]
   Intent: what the sentence should say
   Problem: what is missing

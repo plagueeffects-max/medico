@@ -1,5 +1,5 @@
 // Medico products page: filters, search, sort, layout toggle, saved items.
-// Counts and filter options come from ProductsDB (API with bundled fallback), so admin edits show up here.
+// Counts and filter options come from ProductsDB (server data), so admin edits show up here.
 (async () => {
   const products = await ProductsDB.load();
   const params = new URLSearchParams(window.location.search);
@@ -141,6 +141,17 @@
   function apply() {
     const list = filtered();
     resultCount.textContent = `${list.length} ${list.length === 1 ? 'product' : 'products'}`;
+    if (ProductsDB.failed) {
+      resultCount.textContent = '';
+      grid.innerHTML = `
+        <div class="empty-state" role="alert">
+          ${icon('i-clock')}
+          <h3>The products did not load</h3>
+          <p>Check your connection and try again. You can also call or WhatsApp us and we will help you directly.</p>
+          <button type="button" class="btn btn-dark btn-sm" data-reload>Try again</button>
+        </div>`;
+      return;
+    }
     if (!list.length) {
       grid.innerHTML = `
         <div class="empty-state">
@@ -162,6 +173,7 @@
   }
 
   grid.addEventListener('click', (e) => {
+    if (e.target.closest('[data-reload]')) { location.reload(); return; }
     if (e.target.closest('[data-reset]')) { $('reset-filters').click(); return; }
     const add = e.target.closest('[data-add]');
     if (add) {

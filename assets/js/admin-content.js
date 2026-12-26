@@ -319,6 +319,8 @@
         <section class="card"><div class="card-head"><h3>Before publishing</h3><span class="spacer"></span><span data-check-badge></span></div><div class="card-body"><ul class="checklist" data-checklist></ul>${checks ? `<details style="margin-top:10px"><summary class="small" style="cursor:pointer">What the AI writer noted</summary><div class="small" style="margin-top:8px">
           ${(checks.typeChecks || []).length ? `<strong>Checks for this kind of article</strong><ul>${checks.typeChecks.map((c) => `<li>${h(c)}</li>`).join('')}</ul>` : ''}
           <strong>Changes from the plan</strong><p>${h(checks.outlineDeviations || 'None')}</p>
+          ${(checks.inventedPrices || []).length ? `<strong>Prices the AI made up</strong><p>${h(checks.inventedPrices.join(', '))}</p>` : ''}
+          ${(checks.unknownModels || []).length ? `<strong>Models that are not in your catalogue</strong><p>${h(checks.unknownModels.join(', '))}</p>` : ''}
           ${(checks.untraceableNumbers || []).length ? `<strong>Numbers the AI could not trace to your details</strong><ul>${checks.untraceableNumbers.map((c) => `<li>${h(c)}</li>`).join('')}</ul>` : ''}
           ${(checks.guessedInputs || []).length ? `<strong>Details the AI guessed</strong><p>${h(checks.guessedInputs.join(', '))}</p>` : ''}
         </div></details>` : ''}</div></section>
@@ -437,6 +439,8 @@
         [flags === 0, flags ? `${flags} [FLAG] marker${flags > 1 ? 's' : ''}: fill in the missing detail` : 'No [FLAG] markers'],
         [unverified === 0, unverified ? `${unverified} "Unverified" value${unverified > 1 ? 's' : ''} in the text or tables` : 'No "Unverified" values'],
         [!(checks?.untraceableNumbers || []).length, (checks?.untraceableNumbers || []).length ? `${checks.untraceableNumbers.length} number(s) the AI could not trace to your details (see notes below)` : 'Every number comes from your details'],
+        ...((checks?.inventedPrices || []).length ? [[!checks.inventedPrices.some((x) => text.includes(x)), `Prices the AI made up: ${checks.inventedPrices.join(', ')}. Remove them`]] : []),
+        ...((checks?.unknownModels || []).length ? [[!checks.unknownModels.some((x) => text.includes(x)), `Models not in your catalogue: ${checks.unknownModels.join(', ')}. Check or remove them`]] : []),
         [banned.length === 0, banned.length ? `Stiff words to replace: ${banned.join(', ')}` : 'No stiff filler words'],
         [dashes === 0, dashes ? `${dashes} long dash${dashes > 1 ? 'es' : ''} (—) to replace with a comma or full stop` : 'No long dashes'],
         [colonHeads === 0, colonHeads ? `${colonHeads} heading${colonHeads > 1 ? 's' : ''} with a colon (:) to reword` : 'Headings read naturally'],
@@ -645,101 +649,46 @@
     setHeader('AI writer');
     el.innerHTML = skeletonRows(4);
     const { data: W } = await api('GET', 'writer');
-    const TABS = [['write', 'Write an article'], ['topics', 'Daily topics'], ['history', 'Past runs']];
-    el.innerHTML = `${!W.configured ? `<div class="notice">${icon('info')}<span><strong>The AI writer is not switched on yet.</strong> Ask your web developer to add the AI key. Until then you can still add topics and <a href="#article/new">write articles yourself</a>.</span></div>` : ''}
+    const TABS = [['write', 'Write an article'], ['history', 'History']];
+    el.innerHTML = `${!W.configured ? `<div class="notice">${icon('info')}<span><strong>The AI writer is not switched on yet.</strong> Ask your web developer to add the AI key. Until then you can still <a href="#article/new">write articles yourself</a>.</span></div>` : ''}
       <div class="tabs" role="tablist">${TABS.map(([t, l]) => `<button role="tab" aria-selected="${t === tab || (tab === 'post' && t === 'write')}" data-t="${t}">${l}</button>`).join('')}</div><div data-pane></div>`;
     $$('[data-t]', el).forEach((b) => { b.onclick = () => { location.hash = `writer/${b.dataset.t}`; }; });
     const pane = $('[data-pane]', el);
-    if (tab === 'topics') return writerTopics(pane, W);
     if (tab === 'history') return writerHistory(pane, W);
     return writerFlow(pane, W, tab === 'post' ? postId : null);
   };
 
-  const MARKER_HELP = `<section class="marker-help">
-      <h3>${icon('info')}About the yellow markers</h3>
-      <p>The AI is told to use only your business facts. When it is unsure, it leaves a yellow marker for you to check. It can still get details wrong, so read every draft before publishing:</p>
+  const MARKER_HELP = `<details class="advanced marker-help"><summary>What do the yellow markers in a draft mean?</summary>
       <ul>
         <li><mark class="marker">[NEEDS SOURCE]</mark> a sentence that needs proof. Add where the fact comes from, or soften it.</li>
-        <li><mark class="marker">[FLAG]</mark> a detail the AI did not have, such as a price or a model number. Fill it in.</li>
+        <li><mark class="marker">[FLAG]</mark> a detail the AI did not have. Fill it in or delete the line.</li>
       </ul>
-      <p class="muted">Visitors never see the markers, even if you publish with some left in.</p>
-    </section>`;
+      <p class="muted small">Visitors never see the markers, even if you publish with some left in.</p>
+    </details>`;
 
   async function writerFlow(pane, W, regenId) {
-    const s = { keywords: '', tags: new Set(), type: '', details: {}, guessed: [], outline: null, news: [], useNews: false, outlineFirst: false, postId: regenId };
+    const s = { keywords: '', type: '', typeGuessed: false, details: {}, guessed: [], outline: null, news: [], useNews: false, outlineFirst: false, postId: regenId, plannedFor: '' };
     if (regenId) {
       try {
         const p = (await api('GET', `posts?id=${encodeURIComponent(regenId)}`)).data;
-        Object.assign(s, { keywords: p.topic || p.title, type: p.blog_type || '', outline: p.outline || null, regenTitle: p.title });
+        Object.assign(s, { keywords: p.topic || p.title, type: p.blog_type || '', regenTitle: p.title });
       } catch (err) { toastError(err); }
     }
-    try {
-      const pre = JSON.parse(sessionStorage.getItem('medico_writer_prefill') || 'null');
-      sessionStorage.removeItem('medico_writer_prefill');
-      if (pre) {
-        Object.assign(s, { keywords: pre.keywords || '', type: pre.type || '' });
-        if (pre.keywords) {
-          pre.keywords.split(/[,·+]/).map(k => k.trim()).filter(Boolean).forEach(k => s.tags.add(k));
-        }
-      }
-    } catch { /* ignore */ }
     const typeOf = (id) => W.types.find((t) => t.id === id);
     const ai = W.configured;
 
-    const KEYWORD_CATEGORIES = [
-      {
-        name: 'Clinical Equipment',
-        tags: [
-          'Oxygen Concentrator',
-          'Philips EverFlo',
-          'BiPAP & CPAP Systems',
-          'ICU Patient Monitor',
-          'Defibrillator / AED',
-          'Schiller ECG 12-Channel',
-          'Anaesthesia Workstation',
-          'OT Cautery / Diathermy',
-          'Pulse Oximeter & Nebulizer',
-          'Hospital ICU Bed'
-        ]
-      },
-      {
-        name: 'Regional Context (J&K)',
-        tags: [
-          'Kashmir Winter Readiness',
-          'Sub-zero Temperature Care',
-          'Power Cuts & Inverter Sizing',
-          'Srinagar Home Care Setup',
-          'District Hospitals & Clinics',
-          '24/7 Biomedical Support'
-        ]
-      },
-      {
-        name: 'Angle & Reader Intent',
-        tags: [
-          "Complete Buyer's Guide",
-          'Emergency Readiness Checklist',
-          'Preventive Maintenance & AMC',
-          'Patient Family Operating Guide',
-          'Clinical Specification Comparison'
-        ]
-      }
-    ];
-
-    const IDEAS = [
-      { text: 'Oxygen concentrator backup during winter power cuts in Kashmir', type: 'problem_solution', label: 'Winter oxygen backup', tags: ['Oxygen Concentrator', 'Kashmir Winter Readiness', 'Power Cuts & Inverter Sizing'] },
-      { text: 'Setting up a CPAP or BiPAP machine at home for sleep apnea', type: 'how_to', label: 'CPAP at home', tags: ['BiPAP & CPAP Systems', 'Patient Family Operating Guide'] },
-      { text: 'Getting an ICU ready: monitors and equipment checklist in Jammu and Kashmir', type: 'guide', label: 'ICU checklist', tags: ['ICU Patient Monitor', 'Defibrillator / AED', 'District Hospitals & Clinics'] },
-      { text: 'How to choose a defibrillator for a clinic or hospital', type: 'comparison', label: 'Choosing a defibrillator', tags: ['Defibrillator / AED', "Complete Buyer's Guide"] },
-    ];
     let lastError = '';
 
-    function getCombinedTopic() {
-      const tagList = Array.from(s.tags);
-      if (!tagList.length) return s.keywords.trim();
-      if (!s.keywords.trim()) return `Clinical guide covering: ${tagList.join(', ')}`;
-      const hasTagsAlready = tagList.some(t => s.keywords.toLowerCase().includes(t.toLowerCase()));
-      if (hasTagsAlready) return s.keywords.trim();
-      return `${s.keywords.trim()} (Focus keywords: ${tagList.join(', ')})`;
+    /** New keywords make everything the AI worked out for the old ones wrong, so drop it. What a person typed or picked stays. */
+    function freshStart() {
+      const now = s.keywords.trim();
+      if (s.plannedFor && s.plannedFor !== now) {
+        s.guessed.forEach((k) => { delete s.details[k]; });
+        if (s.typeGuessed) { s.type = ''; s.details = {}; }
+        Object.assign(s, { guessed: [], typeGuessed: false, outline: null, news: [] });
+      }
+      s.plannedFor = now;
+      return now;
     }
 
     function readForm() {
@@ -747,75 +696,25 @@
       $$('[data-d]', pane).forEach((x) => { s.details[x.dataset.d] = x.value; });
       const n = $('[data-news]', pane); if (n) s.useNews = n.checked;
       const o = $('[data-outline-first]', pane); if (o) s.outlineFirst = o.checked;
-      const kwd = $('[data-kw-details]', pane); if (kwd) s.kwOpen = kwd.open;
     }
 
     function drawCompose() {
       const t = typeOf(s.type);
-      const advOpen = Boolean(s.type || s.outlineFirst || s.useNews);
-      const selectedTagsArr = Array.from(s.tags);
+      const advOpen = Boolean((s.type && !s.typeGuessed) || s.outlineFirst || s.useNews);
 
       pane.innerHTML = `
         ${s.postId ? `<div class="notice">${icon('refresh')}<span>Writing a new version of <strong>${h(s.regenTitle || 'this article')}</strong>. It replaces the text and marks the article as not reviewed. The picture and web address stay the same.</span></div>` : ''}
         ${lastError ? `<div class="notice notice-accent">${icon('alert')}<span><strong>The draft could not be finished.</strong> ${h(lastError)}</span></div>` : ''}
         <section class="card writer-card"><div class="card-body">
-          <label for="w-kw" class="writer-label">What should the article be about?</label>
-          <textarea class="textarea" id="w-kw" data-kw rows="3" placeholder="Click keywords below or type a topic, e.g. Oxygen concentrator backup during Kashmir winter power cuts">${h(s.keywords)}</textarea>
-
-          <!-- Collapsible Interactive Keyword Selector -->
-          <details class="kw-collapsible" data-kw-details ${s.kwOpen ? 'open' : ''}>
-            <summary class="kw-collapsible-summary">
-              <span class="kw-summary-left">
-                <span class="kw-icon-wrap">${icon('writer')}</span>
-                <strong>Select keywords to guide AI article</strong>
-                <span class="muted small">(Optional · click to expand)</span>
-              </span>
-              <span class="spacer"></span>
-              <span class="kw-badge ${selectedTagsArr.length ? 'is-active' : ''}">${selectedTagsArr.length ? `${selectedTagsArr.length} keywords active` : 'Browse topics'}</span>
-              <svg class="kw-summary-chevron i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
-            </summary>
-
-            <div class="kw-selector-box">
-              <div class="kw-header">
-                <span class="kw-header-title">Choose from clinical and local topics:</span>
-                ${selectedTagsArr.length ? `<button type="button" class="kw-clear-btn" data-kw-clear>Clear selected (${selectedTagsArr.length})</button>` : ''}
-              </div>
-
-              ${selectedTagsArr.length ? `
-                <div class="kw-selected-cloud">
-                  <span class="small muted" style="margin-right:4px">Targeting:</span>
-                  ${selectedTagsArr.map(tag => `<span class="kw-selected-tag">${h(tag)}<button type="button" class="kw-tag-del" data-tag-remove="${h(tag)}" aria-label="Remove ${h(tag)}">&times;</button></span>`).join('')}
-                </div>` : ''}
-
-              ${KEYWORD_CATEGORIES.map(cat => `
-                <div class="kw-category-section">
-                  <div class="kw-category-label">${h(cat.name)}</div>
-                  <div class="kw-pill-grid">
-                    ${cat.tags.map(tag => {
-                      const isSel = s.tags.has(tag);
-                      return `<button type="button" class="kw-pill-btn${isSel ? ' is-selected' : ''}" data-kw-tag="${h(tag)}">
-                        <svg class="kw-pill-icon i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                        <span>${h(tag)}</span>
-                      </button>`;
-                    }).join('')}
-                  </div>
-                </div>`).join('')}
-
-              <div class="kw-custom-adder">
-                <input type="text" class="kw-custom-input" placeholder="Add custom keyword (press Enter)..." data-custom-kw>
-                <button type="button" class="btn btn-sm" data-add-custom-kw>${icon('plus')}Add keyword</button>
-              </div>
-            </div>
-          </details>
-
-          <div class="quick-chip-row"><span class="muted small">Quick prompts:</span>${IDEAS.map((q, i) => `<button type="button" class="quick-chip" data-idea="${i}">${h(q.label)}</button>`).join('')}</div>
+          <label for="w-kw" class="writer-label">Keywords</label>
+          <textarea class="textarea" id="w-kw" data-kw rows="2" maxlength="300" aria-describedby="w-kw-hint" placeholder="oxygen concentrator, winter power cuts, home use">${h(s.keywords)}</textarea>
+          <p class="hint" id="w-kw-hint">Type a few words or a full question. The AI uses the matching products from your catalogue as its facts.</p>
           <div class="writer-go">
-            <button class="btn btn-primary btn-lg" data-go ${ai ? '' : 'disabled'}>${icon('writer')}${s.outlineFirst ? 'Plan the article' : 'Generate draft'}</button>
-            <span class="muted small">Takes about 30 seconds. Draft opens in live phone preview. Nothing published until approved.</span>
+            <button class="btn btn-primary btn-lg" data-go ${ai ? '' : 'disabled'}>${icon('writer')}${s.outlineFirst ? 'Plan the article' : 'Write the draft'}</button>
+            <span class="muted small">Takes about a minute. It is saved as a draft for you to check.</span>
           </div>
           <details class="advanced" data-adv ${advOpen ? 'open' : ''}>
-            <summary>Advanced options</summary>
-            <p class="hint">All optional. Without them the AI picks sensible settings by itself.</p>
+            <summary>More options</summary>
             <div class="label" style="margin:12px 0 8px">Kind of article</div>
             <div class="type-grid">
               <button type="button" class="type-card" data-type="" aria-pressed="${!s.type}"><strong>Let the AI choose</strong><span>Best for most topics.</span></button>
@@ -834,131 +733,64 @@
 
       $('[data-kw]', pane).addEventListener('input', (e) => { s.keywords = e.target.value; });
 
-      // Keyword chip click handlers
-      $$('[data-kw-tag]', pane).forEach(btn => {
-        btn.onclick = () => {
-          readForm();
-          const tag = btn.dataset.kwTag;
-          if (s.tags.has(tag)) {
-            s.tags.delete(tag);
-          } else {
-            s.tags.add(tag);
-            if (!s.keywords.trim()) {
-              s.keywords = Array.from(s.tags).join(' · ');
-            } else if (!s.keywords.toLowerCase().includes(tag.toLowerCase())) {
-              s.keywords = `${s.keywords.trim()}, ${tag}`;
-            }
-          }
-          drawCompose();
-        };
-      });
-
-      // Remove individual tag from cloud
-      $$('[data-tag-remove]', pane).forEach(btn => {
-        btn.onclick = () => {
-          readForm();
-          s.tags.delete(btn.dataset.tagRemove);
-          drawCompose();
-        };
-      });
-
-      // Clear all keywords
-      $('[data-kw-clear]', pane)?.addEventListener('click', () => {
-        readForm();
-        s.tags.clear();
-        drawCompose();
-      });
-
-      // Custom tag input adder
-      const customInput = $('[data-custom-kw]', pane);
-      const addCustom = () => {
-        const val = customInput?.value.trim();
-        if (val) {
-          readForm();
-          s.tags.add(val);
-          if (!s.keywords.trim()) s.keywords = val;
-          else if (!s.keywords.toLowerCase().includes(val.toLowerCase())) s.keywords = `${s.keywords.trim()}, ${val}`;
-          drawCompose();
-        }
-      };
-      customInput?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); addCustom(); }
-      });
-      $('[data-add-custom-kw]', pane)?.addEventListener('click', addCustom);
-
-      pane.querySelector('.quick-chip-row').onclick = (e) => {
-        const b = e.target.closest('[data-idea]'); if (!b) return;
-        const q = IDEAS[Number(b.dataset.idea)];
-        s.keywords = q.text;
-        s.tags.clear();
-        if (q.tags) q.tags.forEach(t => s.tags.add(t));
-        drawCompose();
-        $('[data-kw]', pane)?.focus();
-      };
-
       pane.querySelector('.type-grid').onclick = (e) => {
         const b = e.target.closest('[data-type]'); if (!b) return;
-        readForm(); s.type = b.dataset.type; s.guessed = []; drawCompose();
+        readForm(); s.type = b.dataset.type; s.typeGuessed = false; s.outline = null; s.guessed = []; drawCompose();
         $('.type-details', pane)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       };
       $$('[data-d]', pane).forEach((x) => x.addEventListener('input', () => { s.guessed = s.guessed.filter((k) => k !== x.dataset.d); }));
-      $('[data-outline-first]', pane).onchange = (e) => { s.outlineFirst = e.target.checked; $('[data-go]', pane).lastChild.textContent = s.outlineFirst ? 'Plan the article' : 'Generate draft'; };
+      $('[data-outline-first]', pane).onchange = (e) => { s.outlineFirst = e.target.checked; $('[data-go]', pane).lastChild.textContent = s.outlineFirst ? 'Plan the article' : 'Write the draft'; };
       $('[data-infer]', pane)?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
         readForm();
-        const fullTopic = getCombinedTopic();
-        if (fullTopic.length < 2) { toast('First pick keywords or type what the article should be about.', { error: true }); $('[data-kw]', pane).focus(); return; }
+        if (freshStart().length < 3) { toast('First type a few keywords.', { error: true }); $('[data-kw]', pane).focus(); return; }
         try { await infer(); drawCompose(); toast('Details filled in. Please check them.'); } catch (err) { toastError(err); }
       }));
       $('[data-go]', pane).onclick = (e) => {
         readForm();
-        const fullTopic = getCombinedTopic();
-        if (fullTopic.length < 3) { toast('Please select at least one keyword or type a topic first.', { error: true }); $('[data-kw]', pane).focus(); return; }
+        if (freshStart().length < 3) { toast('First type a few keywords.', { error: true }); $('[data-kw]', pane).focus(); return; }
         lastError = '';
         if (s.outlineFirst) busy(e.currentTarget, planFirst); else generate();
       };
     }
 
     async function infer() {
-      const fullTopic = getCombinedTopic();
-      const r = (await api('POST', 'writer', { action: 'infer', keywords: fullTopic, type: s.type || undefined })).data;
-      Object.assign(s, { type: r.type, details: { ...r.details, ...Object.fromEntries(Object.entries(s.details).filter(([, v]) => v && v.trim())) }, guessed: r.guessed });
+      const r = (await api('POST', 'writer', { action: 'infer', keywords: s.keywords.trim(), type: s.type || undefined })).data;
+      Object.assign(s, { typeGuessed: s.typeGuessed || !s.type, type: r.type, details: { ...r.details, ...Object.fromEntries(Object.entries(s.details).filter(([, v]) => v && v.trim())) }, guessed: r.guessed });
     }
     const hasDetails = () => Object.values(s.details).some((v) => v && String(v).trim());
 
+    async function plan() {
+      if (!s.type || !hasDetails()) await infer();
+      const r = (await api('POST', 'writer', { action: 'outline', type: s.type, details: s.details, guessed: s.guessed, useNews: s.useNews, topic: s.keywords.trim() })).data;
+      s.outline = r.outline; s.news = r.news;
+    }
     async function planFirst() {
-      try {
-        if (!s.type || !hasDetails()) await infer();
-        const fullTopic = getCombinedTopic();
-        const r = (await api('POST', 'writer', { action: 'outline', type: s.type, details: s.details, guessed: s.guessed, useNews: s.useNews, topic: fullTopic })).data;
-        s.outline = r.outline; s.news = r.news; drawOutline();
-      } catch (err) { lastError = window.Admin.friendly(err.message); drawCompose(); }
+      try { await plan(); drawOutline(); } catch (err) { lastError = window.Admin.friendly(err.message); drawCompose(); }
     }
 
     function progress(stepsDone) {
-      const STEPS = ['Understanding your keywords & topic', 'Writing clinical content', 'Checking facts and choosing cover photo', 'Opening in phone preview'];
+      const STEPS = ['Planning the article', 'Writing it', 'Checking facts and wording'];
       pane.innerHTML = `<section class="card writer-progress" aria-live="polite"><div class="card-body">
         <h3>Writing your article…</h3>
-        <p class="muted">This usually takes 20 to 40 seconds. Please keep this page open.</p>
+        <p class="muted">This usually takes about a minute. Please keep this page open.</p>
         <ol class="progress-steps">${STEPS.map((l, i) => `<li class="${i < stepsDone ? 'is-done' : i === stepsDone ? 'is-on' : ''}"><span class="state">${i < stepsDone ? icon('check') : i + 1}</span>${l}</li>`).join('')}</ol>
-      </div></section>${MARKER_HELP}`;
+      </div></section>`;
     }
 
     async function generate() {
-      let timer;
       try {
         progress(0);
-        if (!s.type || (!hasDetails() && !s.outline)) await infer();
+        if (!s.outline) await plan();
         progress(1);
-        timer = setTimeout(() => progress(2), 18000);
-        const fullTopic = getCombinedTopic();
-        const r = (await api('POST', 'writer', { action: 'write', type: s.type, details: s.details, guessed: s.guessed, outline: s.outline, news: s.news, useNews: s.useNews && !s.outline, topic: fullTopic || s.details.keyword, postId: s.postId || undefined })).data;
-        clearTimeout(timer);
-        progress(3);
+        const work = { type: s.type, details: s.details, guessed: s.guessed, topic: s.keywords.trim() || s.details.keyword };
+        const r = (await api('POST', 'writer', { ...work, action: 'write', outline: s.outline, news: s.news, postId: s.postId || undefined })).data;
+        progress(2);
+        // The draft is saved by now, so a failed check only means it opens as it was written
+        await api('POST', 'writer', { ...work, action: 'improve', news: r.news, postId: r.id }).catch(() => {});
         window.Admin.invalidatePalette();
-        toast('Your draft is ready. Check the yellow markers, then publish.');
+        toast('Your draft is ready. Read it through, then publish.');
         location.hash = `article/${encodeURIComponent(r.id)}`;
       } catch (err) {
-        clearTimeout(timer);
         const msg = window.Admin.friendly(err.message);
         lastError = msg === 'Something went wrong. Please try again.' ? 'The AI writer did not answer in time. Please try again in a minute.' : msg;
         s.outline && s.outlineFirst ? drawOutline() : drawCompose();
@@ -1000,81 +832,23 @@
       $('[data-h1]', pane).oninput = (e) => { o.h1 = e.target.value; };
       $('[data-back]', pane).onclick = () => { lastError = ''; drawCompose(); };
       $('[data-regen]', pane).onclick = (e) => busy(e.currentTarget, async () => {
-        try { const r = (await api('POST', 'writer', { action: 'outline', type: s.type, details: s.details, guessed: s.guessed, useNews: s.useNews, topic: s.keywords })).data; s.outline = r.outline; s.news = r.news; lastError = ''; drawOutline(); toast('New plan ready'); } catch (err) { toastError(err); }
+        try { const r = (await api('POST', 'writer', { action: 'outline', type: s.type, details: s.details, guessed: s.guessed, useNews: s.useNews, topic: s.keywords.trim() })).data; s.outline = r.outline; s.news = r.news; lastError = ''; drawOutline(); toast('New plan ready'); } catch (err) { toastError(err); }
       });
       $('[data-approve]', pane).onclick = () => { o.sections = o.sections.filter((x) => x.heading.trim()); lastError = ''; generate(); };
     }
     drawCompose();
   }
 
-  async function writerTopics(pane, W) {
-    const [{ data }, settings] = await Promise.all([api('GET', 'topics'), api('GET', 'settings').then((r) => r.data).catch(() => null)]);
-    const typeOpts = (sel) => `<option value="">Let the AI choose</option>${W.types.map((t) => `<option value="${t.id}"${t.id === sel ? ' selected' : ''}>${h(t.label)}</option>`).join('')}`;
-    const autoOn = settings ? settings.blog_auto_enabled : null;
-    const every = settings?.blog_every_days === 1 ? 'every day' : settings?.blog_every_days === 7 ? 'once a week' : settings ? `every ${settings.blog_every_days} days` : 'every day';
-    const draw = () => {
-      pane.innerHTML = `
-        <p class="page-lead">Write one draft automatically ${every} about these topics. The writer takes turns, picking the topic it used least recently. Drafts wait for you under Articles.</p>
-        <div class="notice">${icon(W.cron && autoOn ? 'checkCircle' : 'clock')}<span>${!W.cron ? '<strong>Daily writing is not switched on yet.</strong> Your web developer needs to turn on the daily schedule.' : autoOn ? `<strong>Daily drafts are on.</strong> One new draft ${every}.` : '<strong>Daily drafts are off.</strong> Turn them on in <a href="#settings">Settings</a>.'}</span></div>
-        <form class="card" data-new style="margin-bottom:16px"><div class="card-head"><h3>Add a topic</h3></div><div class="card-body">
-          <div class="field"><label for="t-kw">Topic</label><input class="input" id="t-kw" name="keyword" placeholder="For example: ventilator maintenance" required></div>
-          <div class="field"><label for="t-notes">What to cover (optional)</label><input class="input" id="t-notes" name="notes" placeholder="For example: mention our yearly service plans"></div>
-          <details class="advanced"><summary>Advanced options</summary><div class="field" style="margin-top:12px"><label for="t-type">Kind of article</label><select class="select" id="t-type" name="blog_type">${typeOpts('')}</select></div></details>
-          <button class="btn btn-primary" style="margin-top:12px">${icon('plus')}Add topic</button>
-        </div></form>
-        ${data.length ? `<h3 class="section-title">Your topics (${data.length})</h3><div class="topic-list">${data.map((t) => `<div class="topic card" data-id="${h(t.id)}"><div class="card-body">
-          <div class="field"><label class="visually-hidden" for="tk-${h(t.id)}">Topic</label><input class="input topic-title" id="tk-${h(t.id)}" data-k="keyword" value="${h(t.keyword)}"></div>
-          <div class="field"><label class="visually-hidden" for="tn-${h(t.id)}">What to cover</label><input class="input" id="tn-${h(t.id)}" data-k="notes" value="${h(t.notes)}" placeholder="What to cover (optional)"></div>
-          <div class="field"><label class="small muted" for="tt-${h(t.id)}">Kind of article</label><select class="select" id="tt-${h(t.id)}" data-k="blog_type">${typeOpts(t.blog_type)}</select></div>
-          <div class="topic-foot">
-            <label class="switch"><input type="checkbox" data-k="is_active" ${t.is_active ? 'checked' : ''}><span>Use for daily drafts</span></label>
-            <span class="muted small">${t.times_used ? `Used ${window.Admin.plural(t.times_used, 'time')}${t.last_used_at ? `, last ${h(ago(t.last_used_at))}` : ''}` : 'Not used yet'}</span>
-            <span class="spacer"></span>
-            <button class="btn btn-sm" data-write ${W.configured ? '' : 'disabled'}>${icon('writer')}Write now</button>
-            <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-del aria-label="Delete topic ${h(t.keyword)}">${icon('trash')}</button>
-          </div></div></div>`).join('')}</div>`
-          : emptyState('writer', 'No topics yet', 'Add the subjects your customers care about, for example "oxygen concentrators" or "hospital beds". The writer will take turns writing about them.')}`;
-      $('[data-new]', pane).onsubmit = async (e) => {
-        e.preventDefault();
-        const fd = Object.fromEntries(new FormData(e.target));
-        try { data.push((await api('POST', 'topics', fd)).data); draw(); toast('Topic added'); } catch (err) { toastError(err); }
-      };
-    };
-    draw();
-    const save = debounce(async (card) => {
-      const t = data.find((x) => x.id === card.dataset.id);
-      Object.assign(t, { keyword: $('[data-k="keyword"]', card).value, notes: $('[data-k="notes"]', card).value, blog_type: $('[data-k="blog_type"]', card).value || null, is_active: $('[data-k="is_active"]', card).checked });
-      try { await api('PUT', 'topics', t); toast('Topic saved'); } catch (err) { toastError(err); }
-    }, 700);
-    pane.addEventListener('input', (e) => { const c = e.target.closest('.topic[data-id]'); if (c && e.target.type !== 'checkbox') save(c); });
-    pane.addEventListener('change', (e) => { const c = e.target.closest('.topic[data-id]'); if (c && (e.target.type === 'checkbox' || e.target.tagName === 'SELECT')) save(c); });
-    pane.addEventListener('click', async (e) => {
-      const card = e.target.closest('.topic[data-id]'); if (!card) return;
-      const t = data.find((x) => x.id === card.dataset.id);
-      if (e.target.closest('[data-del]')) {
-        if (!(await confirmBox('Delete this topic?', `<strong>${h(t.keyword)}</strong> will be removed. Articles already written about it stay.`, { ok: 'Delete', danger: true }))) return;
-        data.splice(data.indexOf(t), 1); draw(); await api('DELETE', `topics?id=${encodeURIComponent(t.id)}`).then(() => toast('Topic deleted')).catch(toastError);
-      }
-      if (e.target.closest('[data-write]')) {
-        sessionStorage.setItem('medico_writer_prefill', JSON.stringify({ keywords: `${t.keyword}. ${t.notes || ''}`.trim(), type: t.blog_type || '' }));
-        location.hash = 'writer/write';
-      }
-    });
-  }
-
   async function writerHistory(pane, W) {
     const runs = W.runs;
     const STATUS = { failed: 'Did not finish', running: 'Writing…', published: 'Published', draft: 'Draft saved', skipped: 'Skipped' };
-    pane.innerHTML = `<div class="toolbar-row"><span class="muted">Every article the AI writer worked on, newest first.</span><span class="spacer"></span><button class="btn" data-auto ${W.configured ? '' : 'disabled'}>${icon('refresh')}Write today's draft now</button></div>
+    pane.innerHTML = `<p class="page-lead">Every article the AI writer worked on, newest first.</p>
       ${runs.length ? `<div class="run-list">${runs.map((r) => `<div class="run">
         <div class="run-main">${r.post_id && r.title ? `<a href="#article/${encodeURIComponent(r.post_id)}">${h(r.title)}</a>` : `<strong>${h(r.topic || 'Article')}</strong>`}
-          <span class="muted small">${h(fmtDate(r.created_at, true))} · ${r.trigger === 'auto' ? 'Daily automatic draft' : 'Started by you'}${r.status === 'failed' && r.message ? ` · ${h(window.Admin.friendly(r.message))}` : ''}</span></div>
+          <span class="muted small">${h(fmtDate(r.created_at, true))} · ${r.trigger === 'auto' ? 'Old daily draft' : 'Started by you'}${r.status === 'failed' && r.message ? ` · ${h(window.Admin.friendly(r.message))}` : ''}</span></div>
         <span class="chip${r.status === 'published' ? ' chip-solid' : r.status === 'failed' ? ' chip-review' : ''}">${STATUS[r.status] || h(r.status)}</span>
       </div>`).join('')}</div>`
         : emptyState('clock', 'Nothing written yet', 'Articles the AI writes will be listed here.', `<a class="btn btn-primary" href="#writer/write">${icon('writer')}Write an article</a>`)}`;
-    $('[data-auto]', pane).onclick = (e) => busy(e.currentTarget, async () => {
-      try { const r = (await api('POST', 'writer', { action: 'auto' })).data; toast(window.Admin.friendly(r.message), { error: r.status === 'failed' }); views.writer($('#view'), ['history']); } catch (err) { toastError(err); }
-    });
   }
 
   /* ================= Products ================= */

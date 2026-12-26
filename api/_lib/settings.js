@@ -3,10 +3,6 @@ const { query, hasDb, withTimeout } = require('./db');
 
 const SETTINGS_DEFAULTS = {
   // Article writer
-  blog_auto_enabled: true,
-  // Medical content: AI drafts wait for a person by default. Even when on, posts stay noindex until reviewed.
-  blog_auto_publish: false,
-  blog_every_days: 1,
   blog_region: 'Jammu and Kashmir',
   blog_length: 'medium',
   blog_extra_instructions: '',

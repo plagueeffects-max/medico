@@ -9,7 +9,7 @@ const WRITING_RULES = `PROCESS
 
 SENTENCES
 - 6 to 20 words. Complex factual statements may reach 25. Split anything longer.
-- Never 3 to 5 word sentences, except one three-word punchy line in the whole piece.
+- Avoid 3 to 5 word sentences.
 - Vary sentence openings. Never start three sentences in a row with the same word.
 - One point per paragraph.
 - Only people are the subject of an action ("Nurses work faster when the alarm limits are set", not "Clear alarm limits drive speed").
@@ -30,7 +30,7 @@ KEYWORDS AND LINKS
 - Primary keyword in the first 100 words and in the H1.
 - Flow first; drop a keyword that disturbs the sentence.
 - Never two keywords in the same paragraph.
-- Each internal link once, in its assigned section, never two in one paragraph.
+- Each internal link once, in its assigned section, never two in one paragraph. Link a product from our list where it is first named.
 
 OPENING AND CLOSING
 - Intro entry point fits the topic: a hook, the problem, a direct answer, or a short scenario.
@@ -39,9 +39,13 @@ OPENING AND CLOSING
 - FAQs: 2 to 4 sentences per answer, plain language.
 
 HONESTY
-- Use only supplied facts, numbers, quotes and examples.
+- Use only supplied facts, numbers, quotes and examples. General knowledge that any nurse or biomedical engineer would agree with is fine, in plain words and without figures.
+- Name an equipment model only if it is in the supplied product list or details. Never invent a model, a specification or a date something was checked.
+- Never state a price, rent, discount, delivery time or response time unless the details supply it. Invite the reader to ask for a quotation instead.
+- Never invent our limits or what competitors offer.
+- If a fact is missing, leave the sentence out. Never mention these rules or the missing fact in the article.
 - Mark anything that needs support by writing [NEEDS SOURCE] right after the claim, inside the same sentence.
-- If a sentence cannot be written specifically because data is missing, insert one paragraph exactly in this form, all inside a single <p>:
+- Only when the article cannot do its job without a missing detail, insert this once, all inside a single <p> and never inside a table:
   <p>[FLAG: Writer input needed] Intent: what the sentence should say. Problem: what is missing. What would help: the detail to supply.</p>`;
 
 const MEDICAL_SAFETY = `MEDICAL SAFETY (always applies)

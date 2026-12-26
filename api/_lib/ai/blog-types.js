@@ -55,8 +55,8 @@ const BLOG_TYPES = [
       { key: 'cta', label: 'CTA wording', type: 'text' },
     ],
     outline: 'Title uses the real item count. Plan: selection criteria in the first third, relationship disclosure near the top, order explained before the list, the same structure for every item.',
-    write: 'Title uses the real item count. State the selection criteria in the first third. Disclose our relationship near the top. Use the same structure for every item: what it is, best for, limitation, one supporting fact, source. Explain the order in two sentences before the list. Only supplied items; never pad to a round number. Put a date next to every price or feature. Never invent prices, features, rankings or ratings; write "Unverified" for anything not supplied. Short closing section on how to choose by reader type, with no new facts. End the article with an HTML <table> of all items with columns Item, Best for, Limitation.',
-    checks: 'Report: item count used vs supplied; any "Unverified" values; OUTLINE DEVIATIONS (or "None").',
+    write: 'Title uses the real item count. State the selection criteria in the first third. Disclose our relationship near the top. Use the same structure for every item: what it is, best for, limitation, one supporting fact, source. Explain the order in two sentences before the list. Only supplied items; never pad to a round number. Never invent prices, features, rankings or ratings; leave out what is not supplied. Short closing section on how to choose by reader type, with no new facts. End the article with an HTML <table> of all items with columns Item, Best for, Limitation.',
+    checks: 'Report: item count used vs supplied; anything left out for lack of facts; OUTLINE DEVIATIONS (or "None").',
   },
   {
     id: 'case-study',
@@ -89,8 +89,8 @@ const BLOG_TYPES = [
       { key: 'cta', label: 'CTA wording', type: 'text' },
     ],
     outline: 'Plan: relationship disclosure in the first three paragraphs, a short verdict by reader type, one comparison table, a "who should pick which" section.',
-    write: 'Disclose our relationship in the first three paragraphs. Open with a short verdict by reader type, with no single winner for everyone. Include one HTML <table> comparing every option on the same criteria. Put a date next to each price and feature. State our own weaknesses as plainly as competitors\'. Include a section on who should pick which. Any table cell without supplied data says "Unverified". Neutral tone; no "best overall" unless the supplied details support it.',
-    checks: 'Report: list every "Unverified" cell; OUTLINE DEVIATIONS (or "None").',
+    write: 'Disclose our relationship in the first three paragraphs. Open with a short verdict by reader type, with no single winner for everyone. Include one HTML <table> comparing every option on the same criteria. Leave out any row or column without supplied facts. State a weakness only when the details supply it. Include a section on who should pick which. Neutral tone; no "best overall" unless the supplied details support it.',
+    checks: 'Report: anything left out for lack of facts; OUTLINE DEVIATIONS (or "None").',
   },
   {
     id: 'how-to',
@@ -105,7 +105,7 @@ const BLOG_TYPES = [
       { key: 'verify', label: 'How to check the whole task worked', type: 'textarea' },
     ],
     outline: 'Steps as action headings. Requirements before step one.',
-    write: 'Put the requirements before step one. Each step is one clear action followed by its expected result. Put the common mistake and its fix under the step where it happens. Do not skip or add steps beyond the supplied ones. End with how to check the whole task succeeded. FAQs only from questions raised in the details.',
+    write: 'Put the requirements before step one. Each step is one clear action followed by its expected result. Put the common mistake and its fix under the step where it happens. Follow supplied steps exactly. If none are supplied, keep to steps the equipment\'s user manual would agree with and tell the reader to follow the manual. End with how to check the whole task succeeded. FAQs only from questions raised in the details.',
     checks: 'Report: step count vs supplied steps; flag any step with no expected result; OUTLINE DEVIATIONS (or "None").',
   },
 ];

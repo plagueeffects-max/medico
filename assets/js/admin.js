@@ -501,7 +501,6 @@
       </div>
 
       ${!d.ai && !hidden('ai') ? `<div class="notice" data-banner="ai">${icon('info')}<span><strong>The AI writer is not switched on.</strong> Ask your web developer to add the AI key. Everything else works normally.</span><button type="button" class="btn btn-ghost btn-icon btn-sm" data-dismiss="ai" aria-label="Hide this message">${icon('x')}</button></div>` : ''}
-      ${d.ai && !d.cron && !hidden('cron') ? `<div class="notice" data-banner="cron">${icon('clock')}<span><strong>Daily automatic articles are off.</strong> Your web developer needs to switch on the daily schedule. You can still write articles any time.</span><button type="button" class="btn btn-ghost btn-icon btn-sm" data-dismiss="cron" aria-label="Hide this message">${icon('x')}</button></div>` : ''}
     `;
 
     $$('[data-dismiss]', el).forEach((btn) => {
@@ -830,13 +829,8 @@
         <div class="grid-2">${field('opens', 'Opens at', 'Used by Google to show "Open now".', { type: 'time' })}${field('closes', 'Closes at', '', { type: 'time' })}</div>`)}
       ${card('Google and social media profiles', 'Links to your pages elsewhere help Google trust your business.', `
         <div class="field"><label for="s-sameas">Profile links</label><textarea class="textarea" id="s-sameas" data-k="same_as" data-list rows="4" placeholder="https://www.google.com/maps/place/…&#10;https://www.facebook.com/…">${h((s.same_as || []).join('\n'))}</textarea><span class="hint">One link per line, each starting with https://. For example your Google Business Profile, Facebook, Instagram or JustDial page.</span></div>`)}
-      ${card('AI writer', 'How the automatic article writer behaves.', `
-        <label class="switch switch-row"><input type="checkbox" data-k="blog_auto_enabled" ${s.blog_auto_enabled ? 'checked' : ''}><span><strong>Write drafts automatically</strong><small>The AI writes a new draft on the schedule below, using your <a href="#writer/topics">topics</a>.</small></span></label>
-        <label class="switch switch-row"><input type="checkbox" data-k="blog_auto_publish" ${s.blog_auto_publish ? 'checked' : ''}><span><strong>Publish automatic drafts straight away</strong><small>Best left off for medical content: drafts then wait for you to check them. Even when on, Google only sees an AI article after you mark it as reviewed.</small></span></label>
-        <div class="grid-2">
-          <div class="field"><label for="s-every">How often</label><select class="select" id="s-every" data-k="blog_every_days" data-num>${[1, 2, 3, 7].map((n) => `<option value="${n}"${s.blog_every_days === n ? ' selected' : ''}>${n === 1 ? 'Every day' : n === 7 ? 'Once a week' : `Every ${n} days`}</option>`).join('')}</select></div>
+      ${card('AI writer', 'How the articles you ask for are written.', `
           <div class="field"><label for="s-len">Article length</label><select class="select" id="s-len" data-k="blog_length">${[['short', 'Short (about 800 words)'], ['medium', 'Medium (about 1,200 words)'], ['long', 'Long (about 1,800 words)']].map(([v, l]) => `<option value="${v}"${s.blog_length === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-        </div>
         ${field('blog_region', 'Area the articles are written for', 'For example Jammu and Kashmir.')}
         <div class="field"><label for="s-extra">Extra instructions for every article</label><textarea class="textarea" id="s-extra" data-k="blog_extra_instructions" rows="3" placeholder="For example: mention that we offer free installation in Srinagar.">${h(s.blog_extra_instructions)}</textarea><span class="hint">Optional. Plain sentences work best.</span></div>
         <details class="advanced"><summary>Technical option</summary>${field('ai_model', 'AI model name', 'Only change this if your web developer asks you to.')}</details>`)}

@@ -34,7 +34,10 @@
       const found = all.find((p) => p.id === id);
       if (found && found.rentable && found.rentPerDay > 0) { $('rent-title').textContent = `Rent: ${found.title}`; return found; }
       missing.hidden = false;
-      if (id && found) {
+      if (ProductsDB.failed) {
+        $('rent-missing-title').textContent = 'The rental items did not load';
+        $('rent-missing-text').textContent = 'Check your connection and reload the page, or call us and we will help you directly.';
+      } else if (id && found) {
         $('rent-missing-title').textContent = 'This item cannot be rented online';
         $('rent-missing-text').textContent = 'Ask us and we will tell you whether we can arrange it.';
       } else if (rentable.length) {

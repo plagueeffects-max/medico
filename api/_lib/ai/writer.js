@@ -5,6 +5,7 @@ const { BLOG_TYPES, TYPE_IDS, typeById } = require('./blog-types');
 const { systemPrompt, DISCLAIMER, BANNED_CONNECTORS, BANNED_FILLERS, LIMITED_WORDS } = require('./style-guide');
 const { sanitizeArticle, countMarkers } = require('../sanitize');
 const { plainText, slugify, escHtml } = require('../text');
+const { PRICE } = require('./facts');
 
 const CATEGORIES = ['Clinical Insights', 'Product Guides', 'Healthcare Infrastructure', 'Patient Care', 'Industry News'];
 const LENGTHS = { short: '700 to 900', medium: '1100 to 1400', long: '1600 to 2000' };
@@ -27,16 +28,25 @@ function newsBlock(news) {
     .join('\n')}`;
 }
 
+function productsBlock(facts) {
+  if (!facts || !facts.products.length) return 'Our products: none match this topic. Do not name any equipment model.';
+  return `Our products for this topic. These are the only models you may name and the only specifications you may state. Describe them in your own words, use only the ones that help the reader, and link each one once at its first mention:\n${facts.products
+    .map((p) => `- ${p.title} (${p.brand || p.category}), link ${p.url}\n    ${p.facts}`)
+    .join('\n')}`;
+}
+
 const recentBlock = (titles) => (titles && titles.length
   ? `Articles already on the site. Do not repeat their angle or headline:\n${titles.map((t) => `- ${t}`).join('\n')}`
   : '');
 
 /** "Just keywords": pick the type (unless given) and fill reasonable details, marking every guess. */
-async function inferDetails({ keywords, typeId, settings, deadline }) {
+async function inferDetails({ keywords, typeId, facts, settings, deadline }) {
   const types = BLOG_TYPES.map((t) => `- "${t.id}": ${t.label}. ${t.useFor}. Fields: ${t.fields.map((f) => `"${f.key}" (${f.label})`).join(', ')}`).join('\n');
   const user = `Today is ${today()}. Region: ${settings.blog_region}.
 The owner typed these keywords: "${keywords}"
 ${typeId ? `The blog type is fixed: "${typeId}".` : 'Choose the blog type that fits these keywords best.'}
+
+${productsBlock(facts)}
 
 Blog types:
 ${types}
@@ -53,10 +63,12 @@ Return JSON: {"type": "<type id>", "details": {"<field key>": "<value>"}, "reaso
 }
 
 /** Step 1: outline (plus coverage map for the Comprehensive Guide). */
-async function makeOutline({ typeId, details, guessed = [], settings, recentTitles = [], news = [], deadline }) {
+async function makeOutline({ typeId, details, guessed = [], settings, facts, recentTitles = [], news = [], deadline }) {
   const type = typeById(typeId) || typeById('guide');
   const user = `Today is ${today()}. Region: ${settings.blog_region}.
 ${detailsBlock(type, details, guessed)}
+
+${productsBlock(facts)}
 
 ${newsBlock(news)}
 
@@ -89,10 +101,12 @@ const outlineText = (o) => [
 ].join('\n');
 
 /** Step 2: the full draft. Without an outline the writer plans silently and writes in one go. */
-async function writeDraft({ typeId, details, guessed = [], outline = null, settings, recentTitles = [], news = [], deadline }) {
+async function writeDraft({ typeId, details, guessed = [], outline = null, settings, facts, recentTitles = [], news = [], deadline }) {
   const type = typeById(typeId) || typeById('guide');
   const user = `Today is ${today()}. Region: ${settings.blog_region}.
 ${detailsBlock(type, details, guessed)}
+
+${productsBlock(facts)}
 
 ${newsBlock(news)}
 
@@ -102,7 +116,7 @@ ${outline ? `Approved outline (follow it; list any change under outline_deviatio
 
 Write the full article now.
 ${type.write}
-Target length: ${details.length || LENGTHS[settings.blog_length] || LENGTHS.medium} words.
+Target length: ${details.length || LENGTHS[settings.blog_length] || LENGTHS.medium} words. Use the full length: give each section enough practical detail to act on.
 
 Return JSON with exactly these keys:
 {
@@ -119,18 +133,17 @@ Return JSON with exactly these keys:
   "outline_deviations": "list of changes from the approved outline, or None"
 }`;
   const { raw, model } = await askJson({
-    model: settings.ai_model, system: systemPrompt(settings), user, maxTokens: 7000, timeoutMs: 40000, deadline,
+    model: settings.ai_model, system: systemPrompt(settings), user, maxTokens: 7000, timeoutMs: 45000, deadline, effort: 'medium',
     accept: (r) => r && typeof r.content === 'string' && plainText(r.content).length > 600,
   });
 
   const faq = Array.isArray(raw.faq) ? raw.faq.filter((f) => f && f.q && f.a).slice(0, 8).map((f) => ({ q: stripDashes(clip(f.q, 200)), a: stripDashes(clip(f.a, 800)) })) : [];
-  let content = stripDashes(sanitizeArticle(String(raw.content)));
+  let content = tidy(raw.content, { facts, details, news });
   if (faq.length) content += `\n<h2>Frequently asked questions</h2>\n${faq.map((f) => `<h3>${escHtml(f.q)}</h3>\n<p>${escHtml(f.a)}</p>`).join('\n')}`;
   if (news.length) content += `\n<h2>Sources</h2>\n<ul>${news.map((n) => `<li><a href="${escHtml(n.url)}">${escHtml(n.title)}</a> (${escHtml(n.source)})</li>`).join('')}</ul>`;
   content = withDisclaimer(content);
 
   const title = stripDashes(clip(raw.title, 120)).replace(/[.,]+$/, '') || (outline && outline.h1) || 'Untitled draft';
-  const supplied = [JSON.stringify(details), JSON.stringify(news), JSON.stringify(settings)].join(' ');
   return {
     title,
     slug: slugify(raw.slug || title, 80),
@@ -143,7 +156,7 @@ Return JSON with exactly these keys:
     imageQuery: clip(raw.image_query, 60).replace(/[^\w\s&-]/g, ''),
     checks: {
       ...analyse(content),
-      untraceableNumbers: untraceableNumbers(content, supplied),
+      ...findInvented(content, { facts, details, guessed, news, settings }),
       type: type.label,
       typeChecks: Array.isArray(raw.type_checks) ? raw.type_checks.slice(0, 30).map((c) => clip(c, 500)) : [clip(raw.type_checks, 2000)].filter(Boolean),
       outlineDeviations: outline ? clip(Array.isArray(raw.outline_deviations) ? raw.outline_deviations.join('; ') : raw.outline_deviations, 2000) || 'None' : 'No outline approved (written directly).',
@@ -154,9 +167,101 @@ Return JSON with exactly these keys:
   };
 }
 
+/** What the article was allowed to draw on. AI guesses do not count: a guessed price is still made up. */
+function suppliedText({ facts, details = {}, guessed = [], news = [], settings = {} }) {
+  const own = Object.fromEntries(Object.entries(details).filter(([k]) => !guessed.includes(k)));
+  return JSON.stringify([own, news, settings, facts ? [facts.products, facts.names] : []]);
+}
+
+/** Prices, models and numbers in the article that nobody supplied. */
+function findInvented(html, ctx) {
+  const supplied = suppliedText(ctx);
+  const text = plainText(html);
+  const squash = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const have = squash(supplied);
+  const prices = [...new Set(text.match(PRICE) || [])].filter((p) => !have.includes(squash(p.replace(PRICE_SIGN, ''))));
+  // "Philips IntelliVue MX800": a known brand, then a word with a digit or an inner capital
+  const models = [...new Set([...text.matchAll(MODEL)].map((m) => m[0]).filter((m) => {
+    const tokens = m.split(/\s+/).slice(1).filter((t) => /\d|[a-z][A-Z]/.test(t));
+    return tokens.length && tokens.some((t) => !have.includes(squash(t)));
+  }))];
+  return { inventedPrices: prices.slice(0, 15), unknownModels: models.slice(0, 15), untraceableNumbers: untraceableNumbers(html, supplied) };
+}
+const PRICE_SIGN = /₹|Rs\.?|INR/gi;
+const MODEL = /\b(?:Philips|Schiller|Shalya|ResMed|BMC|Mindray|Dr[aä]ger|GE|Medtronic|Nihon Kohden|Zoll|Siemens|Fisher|Integra|Labomed|Aeon|Devilbiss|Invacare|Inogen|Nidek)(?:\s+[A-Z][\w-]*|\s+\d[\w-]*){1,3}/g;
+
+/** Clean the AI's HTML and drop links it made up. Allowed: our visible products, our own pages, news and links in the details. */
+function tidy(html, { facts, details = {}, news = [] }) {
+  const typed = JSON.stringify(details);
+  const ok = (href) => (/^\/product\//.test(href) ? Boolean(facts && facts.urls.includes(href)) : /^\/(shop|about|rental)\.html$|^\/$/.test(href) || news.some((n) => n.url === href) || (/^https:\/\//.test(href) && typed.includes(href)));
+  return stripDashes(sanitizeArticle(String(html)))
+    .replace(/<a(?:\s+href="([^"]*)"[^>]*)?>([\s\S]*?)<\/a>/g, (m, href, inner) => (href && ok(href.replace(/&amp;/g, '&')) ? m : inner));
+}
+
+const minWords = (settings, details = {}) => {
+  const typed = String(details.length || '').match(/\d{3,4}/);
+  return Math.round(0.8 * Number(typed ? typed[0] : (LENGTHS[settings.blog_length] || LENGTHS.medium).split(' ')[0]));
+};
+const LEAKS = /punchy line|primary keyword|writer input|approved outline|supplied (?:details|facts|products?)|verified \d/i;
+
+/** Problems worth a second pass, most serious first. The score lets us keep a rewrite only if it is better. */
+function problems(html, ctx) {
+  const a = analyse(html);
+  const inv = findInvented(html, ctx);
+  const list = [];
+  let score = 0;
+  const add = (weight, items, text) => { if (items.length) { score += weight * items.length; list.push(`${text}: ${items.join(' | ')}`); } };
+  add(5, inv.inventedPrices, 'Made-up prices, remove them');
+  add(5, inv.unknownModels, 'Models we did not supply, remove them or use one of our products');
+  add(2, inv.untraceableNumbers, 'Numbers nobody supplied. Remove the number, unless it only counts things in the article');
+  add(4, (plainText(html).match(LEAKS) || []).slice(0, 1), 'Writing instructions that leaked into the text, remove them');
+  add(1, a.bannedWords, 'Words to replace');
+  add(1, a.headingsWithColons ? [String(a.headingsWithColons)] : [], 'Headings with a colon to reword');
+  add(1, a.longSentences > 3 ? [String(a.longSentences)] : [], 'Sentences over 25 words to split');
+  const min = minWords(ctx.settings, ctx.details);
+  if (a.wordCount < min) { score += 4; list.push(`Too short: ${a.wordCount} words, needs at least ${min}. Add practical detail the reader can use, not filler`); }
+  return { list, score, words: a.wordCount };
+}
+
+/**
+ * Step 3: check the draft and let the AI correct what was found. Works on the body only, so the
+ * FAQ, sources and disclaimer stay. Returns null when nothing needed fixing or the rewrite was not better.
+ */
+async function improveDraft({ content, details = {}, guessed = [], facts, news = [], settings, deadline }) {
+  const at = content.search(/<h2>(Frequently asked questions|Sources)<\/h2>|<p><em>This article is general information/);
+  const body = at < 0 ? content : content.slice(0, at);
+  const tail = at < 0 ? '' : content.slice(at);
+  const ctx = { facts, details, guessed, news, settings };
+  const before = problems(body, ctx);
+  if (!before.list.length) return null;
+  const user = `Here is a draft article body as HTML. Correct only the problems listed. Keep everything else, including the headings, order and links.
+
+Problems:
+${before.list.map((p) => `- ${p}`).join('\n')}
+
+${productsBlock(facts)}
+
+${newsBlock(news)}
+
+Draft:
+${body}
+
+Return JSON: {"content": "the corrected article body as HTML with the same tags"}`;
+  const { raw } = await askJson({
+    model: settings.ai_model, system: systemPrompt(settings), user, maxTokens: 7000, timeoutMs: 45000, deadline,
+    accept: (r) => r && typeof r.content === 'string' && plainText(r.content).length > 600,
+  });
+  const fixed = tidy(raw.content, ctx);
+  const after = problems(fixed, ctx);
+  if (after.score >= before.score || after.words < before.words * 0.7) return null;
+  const html = `${fixed.trim()}\n${tail}`;
+  return { content: html, checks: { ...analyse(html), ...findInvented(html, ctx) } };
+}
+
 /** Em dashes are banned: clause dashes become commas, word-joining dashes become hyphens. */
 function stripDashes(html) {
   return String(html)
+    .replace(/\u2011/g, '-').replace(/[\u00a0\u202f]/g, ' ')
     .replace(/\s*—\s*/g, ', ')
     .replace(/\s+–\s+/g, ', ')
     .replace(/(\w)–(\w)/g, '$1-$2')
@@ -202,7 +307,7 @@ function analyse(html) {
   };
 }
 
-module.exports = { inferDetails, makeOutline, writeDraft, analyse, stripDashes, withDisclaimer, untraceableNumbers, CATEGORIES };
+module.exports = { inferDetails, makeOutline, writeDraft, improveDraft, findInvented, problems, tidy, analyse, stripDashes, withDisclaimer, untraceableNumbers, CATEGORIES };
 
 if (require.main === module) {
   const assert = require('assert');
@@ -214,5 +319,23 @@ if (require.main === module) {
   assert(withDisclaimer('<p>x</p>').includes('not medical advice'));
   const u = untraceableNumbers('<p>Units draw 300 watts. Founded in 2000. We have 5 engineers.</p>', '{"x":"5 engineers"}');
   assert.strictEqual(u.length, 1); assert(u[0].startsWith('300'));
+  // Real sentences from old drafts: a made-up model and price are caught, our own products are not
+  const { pickProducts, describe } = require('./facts');
+  const shelf = [
+    { id: 'truscope-m10', title: 'Truscope M10', brand: 'Schiller', category: 'Critical Care', subcategory: 'Patient Monitor', description: 'Compact monitor, 10 inch display. Rs. 45,000 only' },
+    { id: 'everflo', title: 'Philips Oxygen Concentrator EVERFLO', brand: 'Philips', category: 'Oxygen Therapy', subcategory: 'Oxygen Devices', description: 'Gives 0.5-5 litres' },
+    { id: 'fred', title: 'FRED PA-1', brand: 'Schiller', category: 'Emergency & Resuscitation', subcategory: 'Defibrillator', description: 'Public defibrillator' },
+  ];
+  assert.deepStrictEqual(pickProducts(shelf, 'oxygen concentrators in winter').map((p) => p.id), ['everflo']);
+  assert.deepStrictEqual(pickProducts(shelf, 'AED for a clinic').map((p) => p.id), ['fred']);
+  assert.deepStrictEqual(pickProducts(shelf, 'best guide for the home'), []);
+  assert(!/45,000/.test(describe(shelf[0])));
+  const facts = { products: [{ title: 'Truscope M10', brand: 'Schiller', url: '/product/truscope-m10', facts: '10 inch display' }], names: ['Schiller Truscope M10'], urls: ['/product/truscope-m10'] };
+  const ctx = { facts, details: { product: 'Price ₹9,999', items: 'Costs ₹5,20,000' }, guessed: ['items'], news: [], settings: { blog_length: 'medium' } };
+  const inv = findInvented('<p>The Philips IntelliVue MX800 costs ₹ 5,20,000. The Schiller Truscope M10 is ₹9,999. Schiller Service helps.</p>', ctx);
+  assert.deepStrictEqual(inv.inventedPrices, ['₹ 5,20,000']);
+  assert.deepStrictEqual(inv.unknownModels, ['Philips IntelliVue MX800']);
+  assert.strictEqual(tidy('<p><a href="/product/truscope-m10">a</a> <a href="/product/fake">b</a> <a href="https://x.example">c</a></p>', ctx), '<p><a href="/product/truscope-m10">a</a> b c</p>');
+  assert(problems('<p>Three-word punchy line: Choose wisely.</p>', ctx).list.some((p) => p.includes('leaked')));
   console.log('writer ok');
 }
