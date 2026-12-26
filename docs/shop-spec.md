@@ -77,12 +77,11 @@ Rental status: `requested`, `confirmed`, `out`, `returned`, `cancelled`.
 
 | Route | Body | Result |
 |---|---|---|
-| `POST quote` | `{ items: [{ id, qty }], pincode?, replaces? }` | line prices, delivery, total, and a reason for any item that cannot be bought |
-| `POST order` | `{ items, buyer, address, expectedTotalPaise, idempotencyKey, consent, replaces? }` | `{ orderId, token, razorpayOrderId, amountPaise, keyId }` |
+| `POST quote` | `{ items: [{ id, qty }], rentals: [{ id, qty, from, to }], code?, pincode?, replaces? }` | line prices, delivery, total, and a reason for any item that cannot be bought |
+| `POST order` | `{ items, rentals, mode, buyer, address, expectedTotalPaise, idempotencyKey, consent, replaces? }` | `{ orderId, token, razorpayOrderId, amountPaise, keyId }` |
 | `POST verify` | Razorpay ids and signature | `{ status }` |
 | `POST webhook` | Razorpay event | 200 once stored |
 | `GET order?id=` | `X-Order-Token` header | the buyer's own order, only with a valid token |
-| `POST rental` | `{ productId, from, to, qty, buyer, consent }` | `{ requestId, rentPaise, depositPaise }` |
 
 Success is `{ success: true, ... }`. Failure is `{ success: false, message, code }`, as in `api/_lib/http.js`.
 
