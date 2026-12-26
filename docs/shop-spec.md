@@ -103,3 +103,18 @@ Source: `C:/Users/Furqan/Documents/medico-live-export` (70 products, 23 categori
 - Sanitise all HTML with `api/_lib/sanitize.js`. Convert images to WebP.
 - Never overwrite a product that already exists without printing the difference. Dry run is the default.
 - Brochures total about 150 MB, so they are not committed to git. The import records file names only until storage is chosen.
+
+## Security baseline (every ticket must keep this)
+
+**Where code runs.** The pages in the browser never hold a secret and never reach the database. They call `/api/*` on the same domain. Only the functions in `api/` talk to Postgres and Razorpay. There is no second backend.
+
+1. **Secrets** live only in Vercel environment variables. Never in git, HTML, client JavaScript, logs, error messages or tickets. Only the Razorpay key id may reach the browser.
+2. **Database.** Production uses a Neon database that belongs to Medico alone, not the one shared with other projects. All queries are parameterised.
+3. **Orders.** The order link carries a random token of at least 128 bits. The database stores only its hash. A wrong token and an unknown order give the same answer.
+4. **Admin.** Password plus a one-time code, a session of at most 12 hours, sessions that can be revoked, and a login limit per IP and per account. `ADMIN_SESSION_SECRET` is required, with no fallback to the password.
+5. **Audit log.** Every admin change to price, stock, order, refund or settings, and every customer data export, records who, what and when.
+6. **Abuse limits** on every public POST, enforced on the server. IP addresses are stored as an HMAC with a secret key, not a plain hash.
+7. **Pages.** Cart, checkout, order and admin pages load no third-party script except Razorpay Checkout. No inline script on those pages, so their Content-Security-Policy has no `unsafe-inline` for scripts. All customer text is escaped when shown, including in admin.
+8. **Caching.** Any response with customer data is `Cache-Control: no-store` and noindex. Order tokens never reach analytics or a referrer.
+9. **Personal data** is the minimum needed to deliver. Logs contain order ids, never names, phones, emails or addresses. No card or UPI details ever touch our server.
+10. **Release gate.** 0 high or critical `npm audit` alerts, all tests passing, and the attack review (shop 8) closed before live payment keys are added.
