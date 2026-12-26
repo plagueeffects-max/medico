@@ -34,6 +34,7 @@
     let lastPrint = '';
     let qSeq = 0;
     let pinTimer = 0;
+    const { openOrder } = C;
     let locked = false; // set when a payment may exist and a second one must not be started
 
     /* ---------- Fields and errors ---------- */
@@ -110,7 +111,7 @@
       if (focus) alertEl.focus();
     }
     const cartLink = (label = 'Update your cart') => h('a', { class: 'btn btn-outline btn-sm', href: '/cart.html' }, label);
-    const callLink = () => h('a', { class: 'btn btn-outline btn-sm', href: 'tel:+919419008453' }, 'Call us');
+    const callLink = () => h('a', { class: 'btn btn-outline btn-sm', href: document.querySelector('a[href^="tel:"]').getAttribute('href') }, 'Call us');
 
     /* ---------- Summary ---------- */
     function problemText(l) {
@@ -220,17 +221,18 @@
       if (print !== lastPrint || !key) { key = uuid(); lastPrint = print; }
 
       setBusy(true, 'Preparing your payment…');
-      const res = await api('order', { method: 'POST', body: { ...body, idempotencyKey: key } });
+      const res = await api('order', { method: 'POST', body: { ...body, idempotencyKey: key, ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } });
       if (!res.ok) { setBusy(false); return orderError(res); }
 
       const d = res.data;
       if (d.replay && d.status && d.status !== 'pending_payment') {
-        if (PAID.includes(d.status)) { C.clear(); location.assign(orderLink(d)); return; }
+        if (PAID.includes(d.status)) { C.clear(); openOrder.set(null); location.assign(orderLink(d)); return; }
         key = null; lastPrint = '';
         setBusy(false);
         showAlert('The earlier attempt for this order has expired. Press Pay to start a fresh one.');
         return;
       }
+      openOrder.set({ orderId: d.orderId, token: d.token });
       openPayment(d, body);
     }
 
@@ -261,6 +263,12 @@
           const f = fieldFromMessage(d.message);
           if (f) { setError(f, d.message); return input(f).focus(); }
           return showAlert(d.message);
+        }
+        case 'already_paid': {
+          const prev = openOrder.get();
+          locked = true;
+          refreshPay();
+          return showAlert(d.message, [prev ? h('a', { class: 'btn btn-outline btn-sm', href: orderLink(prev, '&c=1') }, 'Check order status') : callLink()]);
         }
         case 'over_limit':
           return showAlert(messageFor(res), [h('button', { type: 'button', class: 'btn btn-outline btn-sm', 'data-open-enquiry': '', 'data-mode': 'quote' }, 'Get a quote')]);
@@ -310,7 +318,7 @@
             if (settled) return;
             setBusy(false);
             if (failure) showAlert(`The payment did not go through${failure ? ` (${failure})` : ''}. If any money left your account, your bank normally returns it within a few working days. Press Pay to try again.`);
-            else showAlert('You closed the payment window, so nothing was charged. Your cart and details are kept. Press Pay when you are ready.');
+            else showAlert('You closed the payment window. If you approved the payment in your UPI or bank app, do not pay again: check the order status. Otherwise press Pay when you are ready.', [h('a', { class: 'btn btn-outline btn-sm', href: orderLink(d, '&c=1') }, 'Check order status')]);
           },
         },
         handler: (r) => { settled = true; onPaid(r, d); },
@@ -336,6 +344,7 @@
         // Paid, or the payment may well have gone through: the order page confirms it and never asks to pay again.
         const confirming = !res.ok || res.data.status === 'processing' || res.data.status === 'pending_payment';
         C.clear();
+        openOrder.set(null);
         location.assign(orderLink(d, confirming ? '&c=1' : ''));
         return;
       }

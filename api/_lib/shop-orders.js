@@ -5,6 +5,7 @@ const { query, transaction, withTimeout } = require('./db');
 const { isBuyable, rupeesToPaise } = require('./shop');
 const { getSettings } = require('./settings');
 const razorpay = require('./shop-razorpay');
+const { str } = require('./text');
 const { MAX_QTY_PER_ITEM, cleanItems, validateBuyer, readConsent, validPincode } = require('./shop-validate');
 
 const HOLD_MINUTES = 30;
@@ -37,14 +38,15 @@ async function loadProducts(ids) {
 function deliveryFor(subtotalPaise, settings) {
   const charge = rupeesToPaise(settings.shop_delivery_charge) || 0;
   const freeAbove = rupeesToPaise(settings.shop_free_delivery_above) || 0;
-  if (!charge) return 0;
+  if (!charge || !subtotalPaise) return 0; // nothing buyable in the cart, nothing to deliver
   if (freeAbove > 0 && subtotalPaise >= freeAbove) return 0;
   return charge;
 }
 
 /** Price a cart from the database. The browser's prices are never read. */
-async function priceCart(items, pincode, settings) {
+async function priceCart(items, pincode, settings, held = new Map()) {
   const rows = await loadProducts(items.map((i) => i.id));
+  for (const r of rows) if (held.has(r.id) && r.stock_qty !== null) r.stock_qty += held.get(r.id);
   const byId = new Map(rows.map((r) => [r.id, r]));
   let subtotal = 0;
   const lines = items.map(({ id, qty }) => {
@@ -84,12 +86,28 @@ const publicQuote = (q) => ({
   pincodeOk: q.pincodeOk, overLimit: q.overLimit, canOrder: q.canOrder,
 });
 
+/** The buyer's own unpaid order, proven by its secret token, or null. */
+async function ownPendingOrder(prev) {
+  const id = str(prev && prev.orderId, 20);
+  if (!id) return null;
+  const [o] = await rowsOf(`SELECT * FROM medico_orders WHERE id = $1`, [id]);
+  return o && razorpay.safeEqual(o.token_hash, sha256(String(prev.token || ''))) && o.status === 'pending_payment' ? o : null;
+}
+
+/** Stock the buyer's own unpaid order holds: a quote must not call that "sold out" to the person holding it. */
+async function heldByBuyer(prev) {
+  const o = await ownPendingOrder(prev);
+  if (!o || o.stock_released_at) return new Map();
+  const rows = await rowsOf(`SELECT product_id, sum(qty)::int AS q FROM medico_order_items WHERE order_id = $1 GROUP BY product_id`, [o.id]);
+  return new Map(rows.map((r) => [r.product_id, r.q]));
+}
+
 async function quote(body) {
   const { error, data: items } = cleanItems(body.items);
   if (error) throw fail(400, 'bad_items', error);
   await withTimeout(releaseExpired({ limit: 5 }), SWEEP_MS).catch(() => {});
   const settings = await getSettings();
-  const q = await priceCart(items, body.pincode, settings);
+  const q = await priceCart(items, body.pincode, settings, await heldByBuyer(body.replaces));
   return { ...publicQuote(q), shopOpen: settings.shop_open === true };
 }
 
@@ -226,6 +244,7 @@ async function createOrder(body, ipHash) {
   const settings = await getSettings();
   if (settings.shop_open !== true) throw fail(503, 'shop_closed', 'The shop is not taking orders right now. Please call us or send an enquiry.');
 
+  await replaceOwnOrder(body.replaces);
   await enforceLimits(buyer.phone, ipHash);
 
   const q = await priceCart(items, buyer.pincode, settings);
@@ -281,6 +300,25 @@ async function createOrder(body, ipHash) {
     console.error('[shop] razorpay order failed:', err.message);
     throw fail(502, 'payments_unavailable', 'Payments are not available right now. Please try again shortly.');
   }
+}
+
+/**
+ * A buyer who closed the payment window and changed something must not be blocked by their own first hold.
+ * The order's secret token proves it is theirs. It is only released when Razorpay shows no money on it.
+ */
+async function replaceOwnOrder(prev) {
+  const o = await ownPendingOrder(prev);
+  if (!o) return;
+  let payments = [];
+  if (o.razorpay_order_id) {
+    try { payments = await razorpay.client().fetchOrderPayments(o.razorpay_order_id); } catch { return; } // unknown: keep the hold
+  }
+  const captured = payments.find((p) => p.status === 'captured');
+  if (captured) await applyPayment({ razorpayOrderId: o.razorpay_order_id, payment: captured });
+  if (captured || payments.some((p) => p.status === 'authorized')) {
+    throw fail(409, 'already_paid', 'Your earlier payment went through or is being confirmed. Please do not pay again.');
+  }
+  await releaseHold(o.id, 'cancelled');
 }
 
 async function findByKey(key) {

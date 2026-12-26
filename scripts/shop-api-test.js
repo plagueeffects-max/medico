@@ -453,6 +453,33 @@ async function http(method, url, raw, headers = {}) {
     } finally { process.env.RAZORPAY_KEY_ID = saved; }
   });
 
+  await test('no delivery charge when nothing in the cart can be bought', async () => {
+    await saveSettings({ shop_delivery_charge: 250 });
+    try { assert.strictEqual((await orders.quote({ items: [{ id: 'q-nostock', qty: 1 }] })).totalPaise, 0); } finally { await saveSettings({ shop_delivery_charge: 0 }); }
+  });
+
+  await test('a changed order replaces the buyer\'s own unpaid one, even on the last unit', async () => {
+    await addProduct('own', { stock: 1 });
+    const make = (o) => orders.createOrder({
+      items: [{ id: 'own', qty: 1 }], buyer: { name: 'Test Buyer', phone: nextPhone() }, address: addr, expectedTotalPaise: 149900,
+      idempotencyKey: `key-${crypto.randomBytes(6).toString('hex')}`, consent: true, ...o,
+    }, nextIp());
+    const first = await make();
+    const mine = { orderId: first.orderId, token: first.token };
+    await rejectsWith(make({ replaces: { ...mine, token: 'guess' } }), 'item_unavailable');
+    assert.strictEqual((await orderRow(first.orderId)).status, 'pending_payment');
+    const own = (replaces) => orders.quote({ items: [{ id: 'own', qty: 1 }], replaces });
+    assert.strictEqual((await own(mine)).canOrder, true);
+    assert.strictEqual((await own({ ...mine, token: 'guess' })).canOrder, false);
+    assert.strictEqual((await own()).canOrder, false);
+    const second = await make({ replaces: mine });
+    assert.strictEqual((await orderRow(first.orderId)).status, 'cancelled');
+    assert.strictEqual(await stockOf('own'), 0);
+    fake.pay(second.razorpayOrderId);
+    await rejectsWith(make({ replaces: { orderId: second.orderId, token: second.token } }), 'already_paid');
+    assert.strictEqual((await orderRow(second.orderId)).status, 'paid');
+  });
+
   await test('webhook with no secret configured refuses everything', async () => {
     const saved = process.env.RAZORPAY_WEBHOOK_SECRET;
     process.env.RAZORPAY_WEBHOOK_SECRET = '';
@@ -626,13 +653,13 @@ async function http(method, url, raw, headers = {}) {
   await test('order page needs the right token; response carries no phone or email', async () => {
     await addProduct('page-1', { stock: 2 });
     const o = await place([{ id: 'page-1', qty: 1 }]);
-    const ok = await http('GET', `/api/shop/order?id=${o.orderId}&t=${encodeURIComponent(o.token)}`);
+    const ok = await http('GET', `/api/shop/order?id=${o.orderId}`, null, { 'x-order-token': o.token });
     assert.strictEqual(ok.status, 200);
     assert.strictEqual(ok.json.order.items[0].productId, 'page-1');
     assert.ok(!/phone|email|gstin/i.test(JSON.stringify(ok.json)));
     assert.strictEqual(ok.headers['cache-control'], 'no-store');
     for (const t of ['wrong', '', o.token.slice(0, -1) + (o.token.endsWith('A') ? 'B' : 'A')]) {
-      assert.strictEqual((await http('GET', `/api/shop/order?id=${o.orderId}&t=${encodeURIComponent(t)}`)).status, 404);
+      assert.strictEqual((await http('GET', `/api/shop/order?id=${o.orderId}`, null, { 'x-order-token': t })).status, 404);
     }
     assert.strictEqual((await http('GET', `/api/shop/order?id=${o.orderId}`)).status, 404);
     const stored = await orderRow(o.orderId);

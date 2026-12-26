@@ -109,7 +109,7 @@
     async function load() {
       clearTimeout(timer);
       if (!id || !token) return showError('We could not find an order for this link. Check that the whole link was copied, including the part after the # sign.');
-      const res = await api('order', { query: { id, t: token } });
+      const res = await api('order', { query: { id }, headers: { 'X-Order-Token': token } });
       if (!res.ok) {
         if (res.data && res.data.code === 'not_found') return showError('We could not find an order for this link. Check that the whole link was copied, including the part after the # sign.');
         // A dropped connection on a payment we are waiting for is not a reason to alarm anyone: keep trying.
@@ -119,6 +119,9 @@
         return;
       }
       const o = res.data.order;
+      // Paid while the checkout never heard back: this tab's cart is now bought, so empty it
+      const open = C.openOrder.get();
+      if (o.paidAt && open && open.orderId === o.id) { C.clear(); C.openOrder.set(null); }
       render(o);
       if (o.status === 'pending_payment' && tries < MAX_TRIES) {
         tries += 1;

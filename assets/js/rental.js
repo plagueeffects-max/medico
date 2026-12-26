@@ -32,7 +32,7 @@
       const rentable = all.filter((p) => p.rentable && p.rentPerDay > 0);
       const missing = $('rent-missing');
       const found = all.find((p) => p.id === id);
-      if (found && found.rentable && found.rentPerDay > 0) return found;
+      if (found && found.rentable && found.rentPerDay > 0) { $('rent-title').textContent = `Rent: ${found.title}`; return found; }
       missing.hidden = false;
       if (id && found) {
         $('rent-missing-title').textContent = 'This item cannot be rented online';
@@ -142,9 +142,9 @@
         }
         case 'no_availability':
           return showAlert(d.firstFullDay ? `Not enough units are free on ${prettyDate(d.firstFullDay)}. Please try other dates, or call us.` : 'We do not have that many units for those dates. Please try other dates or fewer units, or call us.',
-            [h('a', { class: 'btn btn-outline btn-sm', href: 'tel:+919419008453' }, 'Call us')]);
+            [h('a', { class: 'btn btn-outline btn-sm', href: document.querySelector('a[href^="tel:"]').getAttribute('href') }, 'Call us')]);
         default:
-          return showAlert(messageFor(res), d.code === 'offline' ? [] : [h('a', { class: 'btn btn-outline btn-sm', href: 'tel:+919419008453' }, 'Call us')]);
+          return showAlert(messageFor(res), d.code === 'offline' ? [] : [h('a', { class: 'btn btn-outline btn-sm', href: document.querySelector('a[href^="tel:"]').getAttribute('href') }, 'Call us')]);
       }
     }
 

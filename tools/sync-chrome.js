@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const pages = ['index.html', 'about.html', 'shop.html', 'product.html', 'blog.html', 'blog-post.html', 'privacy-policy.html', 'terms.html'];
+const pages = ['index.html', 'about.html', 'shop.html', 'product.html', 'blog.html', 'blog-post.html', 'privacy-policy.html', 'terms.html',
+  'cart.html', 'checkout.html', 'order.html', 'rental.html'];
 const blocks = ['head', 'header', 'footer', 'dialog'];
 
 const partial = (name) => fs.readFileSync(path.join(root, 'partials', `${name}.html`), 'utf8').replace(/\s+$/, '');

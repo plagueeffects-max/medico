@@ -43,13 +43,13 @@
   };
 
   /** POST or GET the shop API. Never throws: a dead network comes back as code "offline". */
-  async function api(route, { method = 'GET', body, query } = {}) {
+  async function api(route, { method = 'GET', body, query, headers = {} } = {}) {
     const url = `/api/shop/${route}${query ? `?${new URLSearchParams(query)}` : ''}`;
     let res;
     try {
       res = await fetch(url, {
         method,
-        headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+        headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
         body: body ? JSON.stringify(body) : undefined,
         cache: 'no-store',
         referrerPolicy: 'no-referrer',
@@ -103,7 +103,15 @@
     paintBadge();
   };
 
+  // The unpaid order this tab already started, so a changed order replaces it instead of competing with it
+  const OPEN = 'medico_open_order';
+  const openOrder = {
+    get() { try { return JSON.parse(sessionStorage.getItem(OPEN)) || null; } catch { return null; } },
+    set(o) { try { if (o) sessionStorage.setItem(OPEN, JSON.stringify(o)); else sessionStorage.removeItem(OPEN); } catch { /* private mode */ } },
+  };
+
   const Cart = {
+    openOrder,
     items: read,
     count: () => read().reduce((n, i) => n + i.qty, 0),
     get persisted() { return persisted; },
@@ -124,7 +132,7 @@
     remove: (id) => write(read().filter((i) => i.id !== id)),
     clear: () => write([]),
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    quote: (items, pincode) => api('quote', { method: 'POST', body: { items, ...(pincode ? { pincode } : {}) } }),
+    quote: (items, pincode) => api('quote', { method: 'POST', body: { items, ...(pincode ? { pincode } : {}), ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } }),
     MAX_QTY, h, icon, money, api, messageFor,
   };
   Cart.empty = clear; // Cart.clear() empties the cart; Cart.empty(node) empties a DOM node

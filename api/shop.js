@@ -1,5 +1,5 @@
 // Shop API (one Vercel function). Routes, via vercel.json: /api/shop/<name>
-//   POST quote | order | verify | rental      GET order?id=&t=      (webhook: api/shop-webhook.js)
+//   POST quote | order | verify | rental      GET order?id= with an X-Order-Token header (kept out of URLs, so out of logs)      (webhook: api/shop-webhook.js)
 // Test-mode Razorpay unless RAZORPAY_MODE=live (see api/_lib/shop-razorpay.js).
 const { getQuery, pathOf, readBody, send, ipHash } = require('./_lib/http');
 const orders = require('./_lib/shop-orders');
@@ -23,7 +23,7 @@ const ROUTES = {
 ROUTES.order = async (req, res) => {
   if (req.method === 'GET') {
     const q = getQuery(req);
-    const out = await orders.getOrder(q.id, q.t);
+    const out = await orders.getOrder(q.id, req.headers['x-order-token']);
     return send(res, 200, { success: true, ...out }, { ...NO_STORE, 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' });
   }
   return post((b, r) => orders.createOrder(b, ipHash(r)))(req, res);
