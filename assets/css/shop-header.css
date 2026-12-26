@@ -1,0 +1,33 @@
+/* Header cart link and its count. Loaded by partials/header.html so every page has it. */
+.header-cart {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border: 1px solid rgba(11, 18, 32, 0.1);
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(11, 18, 32, 0.04), inset 0 1px 0 #fff;
+}
+.header-cart:hover { border-color: rgba(11, 18, 32, 0.24); background: #f8fafc; }
+.header-cart .icon { width: 18px; height: 18px; }
+.cart-count {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.cart-count[hidden] { display: none; }
+
+/* The phone number is also in the menu and the bottom bar, so the header gives its room to the cart on narrow phones. */
+@media (max-width: 520px) {
+  .header-call { display: none; }
+}

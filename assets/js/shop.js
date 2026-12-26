@@ -102,6 +102,22 @@
     return list;
   }
 
+  /** Buy, rent or look. The server decides (p.buyable, p.rentable); everything else just opens the product. */
+  function foot(p) {
+    if (p.buyable && window.MedicoCart) {
+      return `<button type="button" class="btn btn-dark btn-sm card-act" data-add="${esc(p.id)}" aria-label="Add ${esc(p.title)} to cart">Add to cart</button>`;
+    }
+    if (p.rentable) {
+      return `<a class="btn btn-outline btn-sm card-act" href="/rental.html?product=${encodeURIComponent(p.id)}" aria-label="Request rental of ${esc(p.title)}">Request rental</a>`;
+    }
+    return `<span class="item-link">View details${icon('i-arrow')}</span>`;
+  }
+
+  const live = document.createElement('p');
+  live.className = 'visually-hidden';
+  live.setAttribute('role', 'status');
+  document.body.append(live);
+
   function card(p, i) {
     const onRequest = p.stock && p.stock !== 'In Stock';
     const isSaved = saved.has(p.id);
@@ -116,7 +132,7 @@
           <p class="item-meta">${p.brand ? `<span>${esc(p.brand)}</span>` : ''}<span class="item-stock${onRequest ? ' is-request' : ''}">${icon(onRequest ? 'i-clock' : 'i-check')}${onRequest ? esc(p.stock) : 'In stock'}</span></p>
           <h3><a href="${href}">${esc(p.title)}</a></h3>
           <p>${esc(p.description)}</p>
-          <div class="item-foot"><span class="item-link">View details${icon('i-arrow')}</span></div>
+          <div class="item-foot">${foot(p, href)}</div>
         </div>
       </article>`;
   }
@@ -147,6 +163,16 @@
 
   grid.addEventListener('click', (e) => {
     if (e.target.closest('[data-reset]')) { $('reset-filters').click(); return; }
+    const add = e.target.closest('[data-add]');
+    if (add) {
+      const r = window.MedicoCart.add(add.dataset.add, 1);
+      const title = (products.find((x) => x.id === add.dataset.add) || {}).title || 'Item';
+      live.textContent = r.ok ? `${title} added to your cart.` : 'Your cart is full. Remove something from it first.';
+      add.textContent = r.ok ? 'Added' : 'Cart full';
+      clearTimeout(add._t);
+      add._t = setTimeout(() => { add.textContent = 'Add to cart'; }, 1600);
+      return;
+    }
     const fav = e.target.closest('[data-fav]');
     if (!fav) return;
     const id = fav.dataset.fav;

@@ -1,0 +1,208 @@
+// Medico rental request page: dates, units, a live rent and deposit total, then a request that staff confirm.
+// Nothing is charged and nothing is reserved by sending it. Text from the server or the customer uses textContent only.
+(() => {
+  const MAX_DAYS = 60; // same limits as api/_lib/shop-rental.js
+  const MAX_QTY = 5;
+
+  function init() {
+    const C = window.MedicoCart;
+    const form = document.getElementById('rent-form');
+    if (!C || !form) return;
+    const { h, money, api, messageFor } = C;
+    const $ = (id) => document.getElementById(id);
+    const send = $('rent-send');
+    const statusEl = $('rent-status');
+    const alertEl = $('rent-alert');
+    let product = null;
+    let busy = false;
+
+    const pad = (n) => String(n).padStart(2, '0');
+    const today = (() => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
+    const prettyDate = (iso) => {
+      const [y, m, d] = iso.split('-').map(Number);
+      return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+    };
+    const dayCount = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000) + 1;
+
+    /* ---------- Which product ---------- */
+    async function pickProduct() {
+      const id = new URLSearchParams(location.search).get('product') || '';
+      let all = [];
+      try { all = await ProductsDB.load(); } catch { /* handled below */ }
+      const rentable = all.filter((p) => p.rentable && p.rentPerDay > 0);
+      const missing = $('rent-missing');
+      const found = all.find((p) => p.id === id);
+      if (found && found.rentable && found.rentPerDay > 0) return found;
+      missing.hidden = false;
+      if (id && found) {
+        $('rent-missing-title').textContent = 'This item cannot be rented online';
+        $('rent-missing-text').textContent = 'Ask us and we will tell you whether we can arrange it.';
+      } else if (rentable.length) {
+        $('rent-missing-title').textContent = 'Choose something to rent';
+        $('rent-missing-text').textContent = 'These items can be requested online.';
+        const list = $('rent-list');
+        list.hidden = false;
+        rentable.forEach((p) => list.append(h('li', {}, h('a', { href: `/rental.html?product=${encodeURIComponent(p.id)}` }, p.title), h('span', {}, `${money(Math.round(p.rentPerDay * 100))} a day`))));
+      } else {
+        $('rent-missing-title').textContent = 'Nothing is open for rental online right now';
+        $('rent-missing-text').textContent = 'Call us or send an enquiry and we will tell you what we can arrange.';
+      }
+      return null;
+    }
+
+    /* ---------- Totals ---------- */
+    const rate = () => Math.round(product.rentPerDay * 100);
+    const deposit = () => Math.round(product.rentalDeposit * 100);
+    const qty = () => Number($('r-qty').value) || 1;
+    function span() {
+      const from = $('r-from').value;
+      const to = $('r-to').value;
+      if (!from || !to || to < from) return 0;
+      return dayCount(from, to);
+    }
+    function paint() {
+      const days = span();
+      const q = qty();
+      const rent = days ? rate() * days * q : null;
+      $('rent-rent').textContent = rent === null ? 'Choose dates' : money(rent);
+      $('rent-deposit').textContent = money(deposit() * q);
+      $('rent-total').textContent = rent === null ? '' : money(rent + deposit() * q);
+      $('rent-days').textContent = days
+        ? `${money(rate())} a day × ${days} ${days === 1 ? 'day' : 'days'} × ${q} ${q === 1 ? 'unit' : 'units'}, from ${prettyDate($('r-from').value)} to ${prettyDate($('r-to').value)}. The deposit is returned when the equipment comes back in good order.`
+        : `${money(rate())} a day. The deposit is returned when the equipment comes back in good order.`;
+    }
+
+    /* ---------- Errors ---------- */
+    const FIELDS = { from: 'r-from', to: 'r-to', qty: 'r-qty', name: 'r-name', phone: 'r-phone', email: 'r-email', consent: 'r-consent' };
+    const setError = (f, msg) => {
+      const el = $(FIELDS[f]);
+      $(`${FIELDS[f]}-error`).textContent = msg || '';
+      const wrap = el.closest('.field');
+      if (wrap) wrap.classList.toggle('has-error', Boolean(msg));
+      if (msg) el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid');
+    };
+    Object.keys(FIELDS).forEach((f) => {
+      const el = $(FIELDS[f]);
+      el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => { setError(f, ''); alertEl.hidden = true; });
+      el.addEventListener('change', paint);
+      el.addEventListener('input', paint);
+    });
+    $('r-from').addEventListener('change', () => {
+      $('r-to').min = $('r-from').value || today;
+      if ($('r-to').value && $('r-to').value < $('r-from').value) $('r-to').value = $('r-from').value;
+      paint();
+    });
+    const showAlert = (text, actions = []) => {
+      C.empty(alertEl);
+      alertEl.append(h('p', {}, text));
+      if (actions.length) alertEl.append(h('p', { class: 'notice-actions' }, actions));
+      alertEl.hidden = false;
+      alertEl.focus();
+    };
+
+    function validate() {
+      const bad = [];
+      const fail = (f, m) => { setError(f, m); bad.push(f); };
+      Object.keys(FIELDS).forEach((f) => setError(f, ''));
+      const from = $('r-from').value;
+      const to = $('r-to').value;
+      if (!from) fail('from', 'Choose the first day.');
+      else if (from < today) fail('from', 'The first day cannot be in the past.');
+      if (!to) fail('to', 'Choose the last day.');
+      else if (from && to < from) fail('to', 'The last day must be on or after the first day.');
+      else if (from && dayCount(from, to) > MAX_DAYS) fail('to', `Rentals longer than ${MAX_DAYS} days need a call. Please send an enquiry.`);
+      if ($('r-name').value.trim().length < 2) fail('name', 'Enter your name.');
+      let d = $('r-phone').value.replace(/\D/g, '');
+      if (d.length === 12 && d.startsWith('91')) d = d.slice(2); else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+      if (!/^[6-9]\d{9}$/.test(d)) fail('phone', 'Enter a valid 10-digit mobile number.');
+      const email = $('r-email').value.trim();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) fail('email', 'Enter a valid email address, or leave it empty.');
+      if (!$('r-consent').checked) fail('consent', 'Tick the box to agree before you send the request.');
+      if (bad.length) {
+        $(FIELDS[bad[0]]).focus();
+        statusEl.textContent = bad.length === 1 ? 'One field needs attention.' : `${bad.length} fields need attention.`;
+      }
+      return !bad.length;
+    }
+
+    function serverError(res) {
+      const d = res.data || {};
+      const m = d.message || '';
+      switch (d.code) {
+        case 'bad_dates': {
+          const f = /start|first/i.test(m) ? 'from' : 'to';
+          setError(f, m); return $(FIELDS[f]).focus();
+        }
+        case 'bad_qty': setError('qty', m); return $('r-qty').focus();
+        case 'consent_required': setError('consent', 'Tick the box to agree before you send the request.'); return $('r-consent').focus();
+        case 'bad_buyer': {
+          const f = /name/i.test(m) ? 'name' : /mobile|phone/i.test(m) ? 'phone' : /email/i.test(m) ? 'email' : null;
+          if (f) { setError(f, m); return $(FIELDS[f]).focus(); }
+          return showAlert(m);
+        }
+        case 'no_availability':
+          return showAlert(d.firstFullDay ? `Not enough units are free on ${prettyDate(d.firstFullDay)}. Please try other dates, or call us.` : 'We do not have that many units for those dates. Please try other dates or fewer units, or call us.',
+            [h('a', { class: 'btn btn-outline btn-sm', href: 'tel:+919419008453' }, 'Call us')]);
+        default:
+          return showAlert(messageFor(res), d.code === 'offline' ? [] : [h('a', { class: 'btn btn-outline btn-sm', href: 'tel:+919419008453' }, 'Call us')]);
+      }
+    }
+
+    async function onSubmit(e) {
+      e.preventDefault();
+      if (busy) return;
+      alertEl.hidden = true;
+      if (!validate()) return;
+      busy = true;
+      send.disabled = true;
+      send.setAttribute('aria-busy', 'true');
+      statusEl.textContent = 'Sending your request…';
+      const res = await api('rental', {
+        method: 'POST',
+        body: {
+          productId: product.id,
+          from: $('r-from').value,
+          to: $('r-to').value,
+          qty: qty(),
+          buyer: { name: $('r-name').value.trim(), phone: $('r-phone').value.trim(), email: $('r-email').value.trim() },
+          consent: { data: true },
+        },
+      });
+      busy = false;
+      send.disabled = false;
+      send.removeAttribute('aria-busy');
+      statusEl.textContent = '';
+      if (!res.ok) return serverError(res);
+
+      const d = res.data;
+      form.hidden = true;
+      $('rent-done').hidden = false;
+      $('rent-done-text').textContent = 'Thank you. This is a request, so nothing has been reserved or charged yet. Our staff will call the number you gave to confirm availability, the dates and how to pay.';
+      const rows = $('rent-done-rows');
+      C.empty(rows);
+      [
+        ['Request number', String(d.requestId)],
+        ['Item', product.title],
+        ['Dates', `${prettyDate($('r-from').value)} to ${prettyDate($('r-to').value)} (${d.days} ${d.days === 1 ? 'day' : 'days'})`],
+        ['Units', String(qty())],
+        ['Rent', money(d.rentPaise)],
+        ['Refundable deposit', money(d.depositPaise)],
+      ].forEach(([k, v]) => rows.append(h('div', {}, h('dt', {}, k), h('dd', {}, v))));
+      $('rent-done-title').focus();
+    }
+
+    (async () => {
+      product = await pickProduct();
+      if (!product) return;
+      form.hidden = false;
+      $('rent-product').textContent = product.title;
+      $('r-from').min = today;
+      $('r-to').min = today;
+      for (let n = 1; n <= MAX_QTY; n += 1) $('r-qty').append(h('option', { value: n }, `${n} ${n === 1 ? 'unit' : 'units'}`));
+      paint();
+      form.addEventListener('submit', onSubmit);
+    })();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();

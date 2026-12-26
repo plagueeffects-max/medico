@@ -41,6 +41,31 @@
     $('pd-price').textContent = `₹${Number(p.price).toLocaleString('en-IN')}`;
   }
 
+  // Buy, rent or ask. Only the server decides what is buyable or rentable (p.buyable, p.rentable).
+  const cart = window.MedicoCart;
+  const money = (rupees) => (cart ? cart.money(Math.round(rupees * 100)) : `₹${rupees}`);
+  if (p.buyable && cart) {
+    $('pd-price-note').textContent = 'Price includes GST. Delivery is shown before you pay.';
+    const add = $('pd-cart');
+    add.hidden = false;
+    add.addEventListener('click', () => {
+      const r = cart.add(p.id, 1);
+      const note = $('pd-cart-note');
+      cart.empty(note);
+      if (!r.ok) { note.textContent = 'Your cart is full. Remove something from it first.'; return; }
+      note.append(r.capped ? `You can buy up to ${cart.MAX_QTY} of one item online. ` : 'Added to your cart. ', cart.h('a', { href: '/cart.html' }, 'View cart'));
+    });
+  }
+  if (p.rentable && Number(p.rentPerDay) > 0) {
+    const rent = $('pd-rent');
+    rent.hidden = false;
+    rent.href = `/rental.html?product=${encodeURIComponent(p.id)}`;
+    const line = $('pd-rent-line');
+    line.hidden = false;
+    line.textContent = `To rent: ${money(p.rentPerDay)} a day, plus a refundable deposit of ${money(p.rentalDeposit)}.`;
+  }
+  // The quote and WhatsApp buttons stay; the quote steps back to outline when another action leads.
+  if (p.buyable || p.rentable) $('pd-quote').classList.replace('btn-dark', 'btn-outline');
   $('pd-quote').dataset.product = p.title;
   $('pd-whatsapp').href = `https://wa.me/919419008453?text=${encodeURIComponent(`Hello Medico, I'm interested in ${p.title}. Please share details and pricing.`)}`;
 
