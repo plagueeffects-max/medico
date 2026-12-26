@@ -330,7 +330,7 @@ async function ordersNeedingAction() {
 async function getOrder(id) {
   const [o] = await query(
     `SELECT id, status, created_at, paid_at, buyer_name, buyer_phone, buyer_email, address_line1, address_line2, city, state, pincode, buyer_gstin,
-            subtotal_paise, delivery_paise, total_paise, razorpay_order_id, invoice_number, courier, tracking_number, hold_expires_at, notes
+            subtotal_paise, discount_paise, offer_label, delivery_paise, total_paise, razorpay_order_id, invoice_number, courier, tracking_number, hold_expires_at, notes
        FROM medico_orders WHERE id = $1`, [str(id, 20)]);
   if (!o) throw fail(404, 'not_found', 'Order not found.');
   const [items, payments, moves] = await Promise.all([
@@ -468,24 +468,24 @@ async function exportCsv({ from, to, kind }, actor) {
   let header; let lines;
   if (itemised) {
     const rows = await query(
-      `SELECT o.id, o.invoice_number, ${ist('o.paid_at')} AS paid_at, o.status, o.buyer_gstin, o.state, i.sku, i.title, i.hsn, i.gst_rate, i.qty, i.unit_price_paise
+      `SELECT o.id, o.invoice_number, ${ist('o.paid_at')} AS paid_at, o.status, o.buyer_gstin, o.state, i.sku, i.title, i.hsn, i.gst_rate, i.qty, i.unit_price_paise, i.discount_paise
          FROM medico_orders o JOIN medico_order_items i ON i.order_id = o.id WHERE ${range} ORDER BY o.paid_at, o.id, i.id LIMIT ${MAX_EXPORT_ROWS + 1}`, [from, to]);
-    header = ['Order', 'Invoice', 'Paid (IST)', 'Status', 'Buyer GSTIN', 'State', 'SKU', 'Item', 'HSN', 'GST rate %', 'Qty', 'Unit price incl GST', 'Line total incl GST', 'Taxable value', 'GST amount'];
+    header = ['Order', 'Invoice', 'Paid (IST)', 'Status', 'Buyer GSTIN', 'State', 'SKU', 'Item', 'HSN', 'GST rate %', 'Qty', 'Unit price incl GST', 'Discount', 'Line total incl GST', 'Taxable value', 'GST amount'];
     lines = rows.map((r) => {
-      const line = r.unit_price_paise * r.qty;
+      const line = r.unit_price_paise * r.qty - r.discount_paise; // GST is due on what the buyer really pays
       const rate = r.gst_rate === null ? null : Number(r.gst_rate);
       const taxable = rate === null ? null : Math.round((line * 100) / (100 + rate));
-      return [r.id, r.invoice_number, r.paid_at, r.status, r.buyer_gstin, r.state, r.sku, r.title, r.hsn, rate, r.qty, rupees(r.unit_price_paise), rupees(line), rupees(taxable), rupees(taxable === null ? null : line - taxable)];
+      return [r.id, r.invoice_number, r.paid_at, r.status, r.buyer_gstin, r.state, r.sku, r.title, r.hsn, rate, r.qty, rupees(r.unit_price_paise), rupees(r.discount_paise), rupees(line), rupees(taxable), rupees(taxable === null ? null : line - taxable)];
     });
   } else {
     const rows = await query(
-      `SELECT o.id, o.invoice_number, ${ist('o.paid_at')} AS paid_at, o.status, o.buyer_name, o.buyer_gstin, o.state, o.pincode, o.subtotal_paise, o.delivery_paise, o.total_paise,
+      `SELECT o.id, o.invoice_number, ${ist('o.paid_at')} AS paid_at, o.status, o.buyer_name, o.buyer_gstin, o.state, o.pincode, o.subtotal_paise, o.discount_paise, o.offer_label, o.delivery_paise, o.total_paise,
               o.courier, o.tracking_number,
               (SELECT COALESCE(sum(refunded_paise), 0)::int FROM medico_payments p WHERE p.order_id = o.id) AS refunded_paise,
               (SELECT string_agg(razorpay_payment_id, ' ' ORDER BY id) FROM medico_payments p WHERE p.order_id = o.id AND p.status IN ('captured', 'refunded')) AS payment_ids
          FROM medico_orders o WHERE ${range} ORDER BY o.paid_at, o.id LIMIT ${MAX_EXPORT_ROWS + 1}`, [from, to]);
-    header = ['Order', 'Invoice', 'Paid (IST)', 'Status', 'Buyer name', 'Buyer GSTIN', 'State', 'PIN code', 'Subtotal', 'Delivery', 'Total', 'Refunded', 'Payment id', 'Courier', 'Tracking'];
-    lines = rows.map((r) => [r.id, r.invoice_number, r.paid_at, r.status, r.buyer_name, r.buyer_gstin, r.state, r.pincode, rupees(r.subtotal_paise), rupees(r.delivery_paise), rupees(r.total_paise), rupees(r.refunded_paise), r.payment_ids, r.courier, r.tracking_number]);
+    header = ['Order', 'Invoice', 'Paid (IST)', 'Status', 'Buyer name', 'Buyer GSTIN', 'State', 'PIN code', 'Subtotal', 'Discount', 'Offer', 'Delivery', 'Total', 'Refunded', 'Payment id', 'Courier', 'Tracking'];
+    lines = rows.map((r) => [r.id, r.invoice_number, r.paid_at, r.status, r.buyer_name, r.buyer_gstin, r.state, r.pincode, rupees(r.subtotal_paise), rupees(r.discount_paise), r.offer_label, rupees(r.delivery_paise), rupees(r.total_paise), rupees(r.refunded_paise), r.payment_ids, r.courier, r.tracking_number]);
   }
   if (lines.length > MAX_EXPORT_ROWS) throw fail(413, 'too_many_rows', 'That range has too many rows. Choose a shorter range.');
   await audit(actor, 'export_orders', 'export', null, { from, to, kind: itemised ? 'items' : 'orders', rows: lines.length });
@@ -520,7 +520,7 @@ async function listRentals({ status, q, page } = {}) {
 async function getRental(id) {
   const [r] = await query(
     `SELECT r.id, r.status, r.product_id, p.title AS product_title, to_char(r.from_date, 'YYYY-MM-DD') AS from_date, to_char(r.to_date, 'YYYY-MM-DD') AS to_date, r.qty,
-            r.buyer_name, r.buyer_phone, r.buyer_email, r.rent_paise, r.deposit_paise, r.id_type, r.id_last4, r.handover_condition, r.return_condition,
+            r.buyer_name, r.buyer_phone, r.buyer_email, r.rent_paise, r.discount_paise, r.offer_label, r.deposit_paise, r.id_type, r.id_last4, r.handover_condition, r.return_condition,
             to_char(r.returned_on, 'YYYY-MM-DD') AS returned_on, r.late_fee_paise, r.damage_paise, r.created_at
        FROM medico_rental_requests r LEFT JOIN medico_products p ON p.id = r.product_id WHERE r.id = $1`, [str(id, 40)]);
   if (!r) throw fail(404, 'not_found', 'Rental not found.');

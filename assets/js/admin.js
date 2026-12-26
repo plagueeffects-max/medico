@@ -63,6 +63,7 @@
     rentals: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
     stock: '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M12 22V12M3 8l9 4 9-4"/>',
     shopproducts: '<path d="M20 12l-8 8-9-9V3h8z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
+    offers: '<path d="M19 5L5 19"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
     shopsettings: '<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   });
 
@@ -223,7 +224,7 @@
   /* ---------------- Shell, routing ---------------- */
   const NAV = [
     ['overview', 'Overview'], ['inquiries', 'Enquiries'], ['articles', 'Articles'], ['writer', 'AI writer'],
-    ['products', 'Products'], ['orders', 'Orders'], ['rentals', 'Rentals'], ['stock', 'Stock'], ['shopproducts', 'Shop prices'], ['shopsettings', 'Shop settings'],
+    ['products', 'Products'], ['orders', 'Orders'], ['rentals', 'Rentals'], ['stock', 'Stock'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'], ['shopsettings', 'Shop settings'],
     ['media', 'Pictures'], ['copy', 'Site text'], ['settings', 'Settings'],
   ];
   const TABBAR = ['overview', 'inquiries', 'articles', 'products'];

@@ -86,16 +86,34 @@
       if (!from || !to || to < from) return 0;
       return dayCount(from, to);
     }
-    function paint() {
-      const days = span();
+    // The server prices the rental, so the total here is the one staff will see
+    let price = null; let seq = 0; let timer = 0; let codeText = '';
+    const code = { get: () => codeText, set: (v) => { codeText = v; } };
+    const showCode = C.codeBox($('rent-code'), code, () => paint());
+    function draw() {
+      const days = price ? price.days : 0;
       const q = qty();
-      const rent = days ? rate() * days * q : null;
-      $('rent-rent').textContent = rent === null ? 'Choose dates' : money(rent);
+      $('rent-rent').textContent = price ? money(price.rentPaise) : 'Choose dates';
+      C.paintDiscount($('rent-discount'), price ? price.discountPaise : 0, price && price.offer ? price.offer.name : '');
       $('rent-deposit').textContent = money(deposit() * q);
-      $('rent-total').textContent = rent === null ? '' : money(rent + deposit() * q);
+      $('rent-total').textContent = price ? money(price.totalPaise) : '';
+      $('rent-code').hidden = !price;
+      showCode(price);
       $('rent-days').textContent = days
         ? `${money(rate())} a day × ${days} ${days === 1 ? 'day' : 'days'} × ${q} ${q === 1 ? 'unit' : 'units'}, from ${prettyDate($('r-from').value)} to ${prettyDate($('r-to').value)}. The deposit is returned when the equipment comes back in good order.`
         : `${money(rate())} a day. The deposit is returned when the equipment comes back in good order.`;
+    }
+    function paint() {
+      clearTimeout(timer);
+      const mine = ++seq;
+      const days = span();
+      if (!days || days > MAX_DAYS || $('r-from').value < today) { price = null; draw(); return; }
+      timer = setTimeout(async () => {
+        const res = await api('rental-quote', { method: 'POST', body: { productId: product.id, from: $('r-from').value, to: $('r-to').value, qty: qty(), code: codeText } });
+        if (mine !== seq) return;
+        price = res.ok ? res.data : null;
+        draw();
+      }, 200);
     }
 
     /* ---------- Errors ---------- */
@@ -110,8 +128,7 @@
     Object.keys(FIELDS).forEach((f) => {
       const el = $(FIELDS[f]);
       el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => { setError(f, ''); alertEl.hidden = true; });
-      el.addEventListener('change', paint);
-      el.addEventListener('input', paint);
+      if (['from', 'to', 'qty'].includes(f)) el.addEventListener('change', paint);
     });
     $('r-from').addEventListener('change', () => {
       $('r-to').min = $('r-from').value || today;
@@ -164,6 +181,9 @@
           if (f) { setError(f, m); return $(FIELDS[f]).focus(); }
           return showAlert(m);
         }
+        case 'price_changed':
+          price = d.quote || null; draw();
+          return showAlert(m);
         case 'no_availability':
           return showAlert(d.firstFullDay ? `Not enough units are free on ${prettyDate(d.firstFullDay)}. Please try other dates, or call us.` : 'We do not have that many units for those dates. Please try other dates or fewer units, or call us.',
             [h('a', { class: 'btn btn-outline btn-sm', href: document.querySelector('a[href^="tel:"]').getAttribute('href') }, 'Call us')]);
@@ -188,6 +208,7 @@
           from: $('r-from').value,
           to: $('r-to').value,
           qty: qty(),
+          code: codeText,
           buyer: { name: $('r-name').value.trim(), phone: $('r-phone').value.trim(), email: $('r-email').value.trim() },
           consent: { data: true },
         },
@@ -210,6 +231,7 @@
         ['Dates', `${prettyDate($('r-from').value)} to ${prettyDate($('r-to').value)} (${d.days} ${d.days === 1 ? 'day' : 'days'})`],
         ['Units', String(qty())],
         ['Rent', money(d.rentPaise)],
+        ...(d.discountPaise ? [[`Discount: ${d.offer.name}`, `−${money(d.discountPaise)}`]] : []),
         ['Refundable deposit', money(d.depositPaise)],
       ].forEach(([k, v]) => rows.append(h('div', {}, h('dt', {}, k), h('dd', {}, v))));
       $('rent-done-title').focus();

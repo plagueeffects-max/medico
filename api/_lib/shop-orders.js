@@ -6,6 +6,7 @@ const { isBuyable, rupeesToPaise } = require('./shop');
 const { getSettings } = require('./settings');
 const razorpay = require('./shop-razorpay');
 const mail = require('./shop-mail');
+const offers = require('./offers');
 const { str } = require('./text');
 const { MAX_QTY_PER_ITEM, cleanItems, validateBuyer, readConsent, validPincode, inJammuKashmir } = require('./shop-validate');
 
@@ -46,7 +47,7 @@ function deliveryFor(subtotalPaise, settings) {
 }
 
 /** Price a cart from the database. The browser's prices are never read. */
-async function priceCart(items, pincode, settings, held = new Map()) {
+async function priceCart(items, pincode, settings, { held = new Map(), code, skipOrder } = {}) {
   const rows = await loadProducts(items.map((i) => i.id));
   for (const r of rows) if (held.has(r.id) && r.stock_qty !== null) r.stock_qty += held.get(r.id);
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -70,21 +71,24 @@ async function priceCart(items, pincode, settings, held = new Map()) {
     subtotal += line.linePaise;
     return line;
   });
+  // Free delivery is judged before the discount, so an offer never takes it away
   const delivery = deliveryFor(subtotal, settings);
-  const total = subtotal + delivery;
+  const { offer, discountPaise, codeError } = await offers.pickOffer({ scope: 'sale', basePaise: subtotal, code, skipOrder });
+  const total = subtotal - discountPaise + delivery;
   const pins = Array.isArray(settings.shop_pincodes) ? settings.shop_pincodes : [];
   const pincodeOk = pincode == null || pincode === '' ? null : validPincode(pincode) && inJammuKashmir(pincode) && (!pins.length || pins.includes(String(pincode)));
   const allOk = lines.length > 0 && lines.every((l) => l.ok);
   const overLimit = total > MAX_ORDER_PAISE;
   return {
-    lines, subtotalPaise: subtotal, deliveryPaise: delivery, totalPaise: total, pincodeOk, overLimit,
+    lines, offer, codeError, discountPaise, subtotalPaise: subtotal, deliveryPaise: delivery, totalPaise: total, pincodeOk, overLimit,
     canOrder: allOk && !overLimit && settings.shop_open === true && pincodeOk !== false,
   };
 }
 
 const publicQuote = (q) => ({
   items: q.lines.map(({ row, ...l }) => l),
-  subtotalPaise: q.subtotalPaise, deliveryPaise: q.deliveryPaise, totalPaise: q.totalPaise,
+  subtotalPaise: q.subtotalPaise, discountPaise: q.discountPaise, deliveryPaise: q.deliveryPaise, totalPaise: q.totalPaise,
+  offer: offers.publicOffer(q.offer), codeError: q.codeError,
   pincodeOk: q.pincodeOk, overLimit: q.overLimit, canOrder: q.canOrder,
 });
 
@@ -97,8 +101,7 @@ async function ownPendingOrder(prev) {
 }
 
 /** Stock the buyer's own unpaid order holds: a quote must not call that "sold out" to the person holding it. */
-async function heldByBuyer(prev) {
-  const o = await ownPendingOrder(prev);
+async function heldByBuyer(o) {
   if (!o || o.stock_released_at) return new Map();
   const rows = await rowsOf(`SELECT product_id, sum(qty)::int AS q FROM medico_order_items WHERE order_id = $1 GROUP BY product_id`, [o.id]);
   return new Map(rows.map((r) => [r.product_id, r.q]));
@@ -109,7 +112,8 @@ async function quote(body) {
   if (error) throw fail(400, 'bad_items', error);
   await withTimeout(releaseExpired({ limit: 5 }), SWEEP_MS).catch(() => {});
   const settings = await getSettings();
-  const q = await priceCart(items, body.pincode, settings, await heldByBuyer(body.replaces));
+  const own = await ownPendingOrder(body.replaces);
+  const q = await priceCart(items, body.pincode, settings, { held: await heldByBuyer(own), code: body.code, skipOrder: own ? own.id : '' });
   return { ...publicQuote(q), shopOpen: settings.shop_open === true };
 }
 
@@ -249,7 +253,7 @@ async function createOrder(body, ipHash) {
   await replaceOwnOrder(body.replaces);
   await enforceLimits(buyer.phone, ipHash);
 
-  const q = await priceCart(items, buyer.pincode, settings);
+  const q = await priceCart(items, buyer.pincode, settings, { code: body.code });
   const bad = q.lines.find((l) => !l.ok);
   if (bad) throw fail(409, 'item_unavailable', 'One or more items cannot be bought online right now.', { quote: publicQuote(q) });
   if (q.overLimit) throw fail(409, 'over_limit', 'Orders above Rs 5,00,000 need a quote. Please send an enquiry.', { quote: publicQuote(q) });
@@ -260,29 +264,35 @@ async function createOrder(body, ipHash) {
 
   const id = newOrderId();
   const token = tokenFor(id, key);
-  const stmts = [[
+  const share = offers.shareOut(q.discountPaise, q.lines.map((l) => l.linePaise));
+  const stmts = [...offers.guard(q.offer), [
     `INSERT INTO medico_orders (id, token_hash, status, buyer_name, buyer_phone, buyer_email, address_line1, address_line2,
        city, state, pincode, buyer_gstin, subtotal_paise, delivery_paise, total_paise, idempotency_key, hold_expires_at,
-       consent_at, marketing_consent, notes)
+       consent_at, marketing_consent, notes, discount_paise, offer_id, offer_label)
      VALUES ($1,$2,'pending_payment',$3,$4,NULLIF($5,''),$6,NULLIF($7,''),$8,$9,$10,NULLIF($11,''),$12,$13,$14,$15,
-       now() + ($16 || ' minutes')::interval, now(), $17, $18)`,
+       now() + ($16 || ' minutes')::interval, now(), $17, $18, $19, $20, $21)`,
     [id, sha256(token), buyer.name, buyer.phone, buyer.email, buyer.line1, buyer.line2, buyer.city, buyer.state, buyer.pincode,
-      buyer.gstin, q.subtotalPaise, q.deliveryPaise, q.totalPaise, key, String(HOLD_MINUTES), consent.marketing, `ip=${ipHash}`],
+      buyer.gstin, q.subtotalPaise, q.deliveryPaise, q.totalPaise, key, String(HOLD_MINUTES), consent.marketing, `ip=${ipHash}`,
+      q.discountPaise, q.offer ? q.offer.id : null, offers.labelOf(q.offer)],
   ]];
   // One guarded reservation per line; a miss rolls the whole transaction back.
-  for (const l of q.lines) {
+  for (const [i, l] of q.lines.entries()) {
     stmts.push(reserveStatement(l.id, l.qty, String(l.row.price), id));
     stmts.push([
-      `INSERT INTO medico_order_items (order_id, product_id, title, sku, hsn, gst_rate, unit_price_paise, qty)
-       SELECT $1, id, title, sku, hsn, gst_rate, $3, $4 FROM medico_products WHERE id = $2`,
-      [id, l.id, l.unitPaise, l.qty],
+      `INSERT INTO medico_order_items (order_id, product_id, title, sku, hsn, gst_rate, unit_price_paise, qty, discount_paise)
+       SELECT $1, id, title, sku, hsn, gst_rate, $3, $4, $5 FROM medico_products WHERE id = $2`,
+      [id, l.id, l.unitPaise, l.qty, share[i]],
     ]);
   }
   try {
     await transaction(stmts);
   } catch (err) {
     if (isDivByZero(err)) {
-      const fresh = await priceCart(items, buyer.pincode, await getSettings());
+      const fresh = await priceCart(items, buyer.pincode, await getSettings(), { code: body.code });
+      // Everything can still be bought, so it was the offer that changed or ran out
+      if (fresh.canOrder && fresh.totalPaise !== q.totalPaise) {
+        throw fail(409, 'price_changed', 'The offer has changed. Please check the new total.', { newTotalPaise: fresh.totalPaise, quote: publicQuote(fresh) });
+      }
       throw fail(409, 'stock_changed', 'Someone else just bought the last unit, or the price changed. Please review your cart.', { quote: publicQuote(fresh) });
     }
     if (isUnique(err)) {
@@ -526,7 +536,7 @@ async function getOrder(id, token) {
   return {
     order: {
       id: o.id, status: o.status, createdAt: o.created_at, paidAt: o.paid_at, holdExpiresAt: o.status === 'pending_payment' ? o.hold_expires_at : null,
-      subtotalPaise: o.subtotal_paise, deliveryPaise: o.delivery_paise, totalPaise: o.total_paise,
+      subtotalPaise: o.subtotal_paise, discountPaise: o.discount_paise, offerLabel: o.offer_label, deliveryPaise: o.delivery_paise, totalPaise: o.total_paise,
       buyerName: o.buyer_name, city: o.city, state: o.state, pincode: o.pincode,
       courier: o.courier, trackingNumber: o.tracking_number, invoiceNumber: o.invoice_number,
       items: items.map((i) => ({ productId: i.product_id, title: i.title, sku: i.sku, unitPaise: i.unit_price_paise, qty: i.qty })),

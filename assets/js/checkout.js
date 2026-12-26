@@ -116,6 +116,8 @@
           h('span', {}, l.linePaise != null ? money(l.linePaise) : ''))));
       }
       $('co-subtotal').textContent = quote ? money(quote.subtotalPaise) : '…';
+      C.paintDiscount($('co-discount'), quote ? quote.discountPaise : 0, quote && quote.offer ? quote.offer.name : '');
+      $('co-code-note').textContent = quote ? quote.codeError || '' : '';
       $('co-delivery').textContent = quote ? (quote.deliveryPaise ? money(quote.deliveryPaise) : 'Free') : '…';
       $('co-total').textContent = quote ? money(quote.totalPaise) : '…';
       payBtn.textContent = quote && quote.canOrder ? `Pay ${money(quote.totalPaise)}` : 'Pay';
@@ -171,6 +173,7 @@
     function buildBody(total) {
       return {
         items,
+        code: C.code.get(),
         buyer: { name: val('name'), phone: val('phone'), email: val('email') },
         address: { line1: val('line1'), line2: val('line2'), city: val('city'), pincode: val('pincode') },
         buyerGstin: val('gstin').toUpperCase(),

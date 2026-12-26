@@ -49,7 +49,7 @@
         </div></div>
       <div class="card" style="margin-top:14px"><div class="card-head"><h3>Items</h3></div><div class="card-body"><table class="table"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead><tbody>
         ${d.items.map((i) => `<tr><td>${h(i.title)}<small class="muted"> ${h(i.sku || '')}${i.hsn ? ` · HSN ${h(i.hsn)}` : ''}${i.gst_rate !== null && i.gst_rate !== undefined ? ` · GST ${h(i.gst_rate)}%` : ''}</small></td><td class="num">${h(i.qty)}</td><td class="num">${h(rs(i.unit_price_paise * i.qty))}</td></tr>`).join('')}
-        <tr><td colspan="2" class="num">Delivery</td><td class="num">${h(rs(o.delivery_paise))}</td></tr><tr><td colspan="2" class="num"><strong>Total (GST included)</strong></td><td class="num"><strong>${h(rs(o.total_paise))}</strong></td></tr></tbody></table></div></div>
+        ${o.discount_paise ? `<tr><td colspan="2" class="num">Discount: ${h(o.offer_label)}</td><td class="num">-${h(rs(o.discount_paise))}</td></tr>` : ''}<tr><td colspan="2" class="num">Delivery</td><td class="num">${h(rs(o.delivery_paise))}</td></tr><tr><td colspan="2" class="num"><strong>Total (GST included)</strong></td><td class="num"><strong>${h(rs(o.total_paise))}</strong></td></tr></tbody></table></div></div>
       <div class="card" style="margin-top:14px"><div class="card-head"><h3>Payments and refunds</h3></div><div class="card-body">
         ${d.payments.length ? `<ul class="list">${d.payments.map((p) => `<li><strong>${h(p.razorpay_payment_id)}</strong> ${h(rs(p.amount_paise))} · ${h(p.status)}${p.method ? ` · ${h(p.method)}` : ''}${p.refunded_paise ? ` · refunded ${h(rs(p.refunded_paise))}` : ''} ${p.dashboardUrl ? `<a href="${h(p.dashboardUrl)}" target="_blank" rel="noopener noreferrer">Open in Razorpay</a>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No payment yet.</p>'}
         <p class="muted small">${h(d.refundNote)}</p></div></div>
@@ -78,7 +78,7 @@
       const r = d.rental;
       const row = (k, v) => (v === null || v === undefined || v === '' ? '' : `<tr><th scope="row">${h(k)}</th><td>${h(v)}</td></tr>`);
       return `<table class="table"><tbody>${row('Equipment', r.product_title)}${row('Customer', `${r.buyer_name} ${r.buyer_phone}`)}${row('Dates', `${dayOnly(r.from_date)} to ${dayOnly(r.to_date)}`)}${row('Units', r.qty)}
-        ${row('Rent', rs(r.rent_paise))}${row('Deposit', rs(r.deposit_paise))}${row('ID checked', r.id_type ? `${String(r.id_type).replace(/_/g, ' ')} ending ${r.id_last4}` : '')}
+        ${row('Rent', rs(r.rent_paise))}${r.discount_paise ? row(`Discount: ${r.offer_label}`, `-${rs(r.discount_paise)}`) + row('Rent to collect', rs(r.rent_paise - r.discount_paise)) : ''}${row('Deposit', rs(r.deposit_paise))}${row('ID checked', r.id_type ? `${String(r.id_type).replace(/_/g, ' ')} ending ${r.id_last4}` : '')}
         ${row('Condition at handover', r.handover_condition)}${row('Condition at return', r.return_condition)}${row('Returned on', r.returned_on ? dayOnly(r.returned_on) : '')}
         ${r.status === 'returned' ? `${row('Late fee', rs(r.late_fee_paise))}${row('Damage', rs(r.damage_paise))}${row('Deposit to give back', rs(r.depositToReturnPaise))}${r.extraDuePaise ? row('Extra owed by customer', rs(r.extraDuePaise)) : ''}` : ''}</tbody></table>`;
     },
@@ -91,6 +91,17 @@
         <td class="num" data-label="Deposit">${p.rental_deposit === null ? '<span class="muted">not set</span>' : h(rupees(p.rental_deposit))}</td>
         <td class="num" data-label="Units">${h(p.rental_units ?? 0)}</td>
         <td data-label="On the website">${state(p)}${p.rental_missing.length ? `<small class="muted">Booking needs ${h(p.rental_missing.map((m) => m.text).join(', '))}</small>` : p.rental_enabled ? '' : '<small class="muted">Ready. Switch booking on in Edit.</small>'}</td>
+        <td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
+    },
+    offerRows(list) {
+      if (!list.length) return empty('No offers yet');
+      const STATE = { live: ['Live', 'badge-emerald'], scheduled: ['Starts later', 'badge-blue'], ended: ['Ended', 'badge-ghost'], used_up: ['Used up', 'badge-ghost'], off: ['Off', 'badge-ghost'] };
+      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Offer</th><th>Code</th><th>Status</th><th class="num">Used</th><th>On the website</th><th></th></tr></thead><tbody>${list.map((o) => `
+        <tr data-id="${h(o.id)}"><td class="title-cell">${h(o.name)}<small>${h(o.summary)}</small></td>
+        <td data-label="Code">${o.code ? h(o.code) : '<span class="muted">applies by itself</span>'}</td>
+        <td data-label="Status">${badge(...STATE[o.state])}</td>
+        <td class="num" data-label="Used">${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}</td>
+        <td class="small" data-label="On the website">${o.on_strip ? 'Showing at the top of every page' : o.show_strip && o.state === 'live' ? '<span class="muted">Not showing: the shop is closed, nothing is open for booking, or a newer offer is showing</span>' : '<span class="muted">No</span>'}</td>
         <td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
     },
     auditRows(rows) {
@@ -363,6 +374,50 @@
       if (action === 'return') Object.assign(body, { condition: val(m.el, '[data-cond]'), returnedOn: val(m.el, '[data-on]') || undefined, lateFee: val(m.el, '[data-late]'), damage: val(m.el, '[data-damage]') });
       run(b, async () => { await api('POST', 'shop-rentals', body); m.close(true); toast('Rental updated'); }, done);
     });
+  }
+
+  /* Offers */
+  views.offers = async (el) => {
+    setHeader('Offers', '<button class="btn btn-primary" data-add>New offer</button>');
+    el.innerHTML = `<p class="page-lead">Discounts for products, rentals or both. An offer without a code applies by itself. If two fit, the customer gets the better one, never both.</p><div data-list>${skeletonRows(3)}</div>`;
+    let list = [];
+    const load = async () => { list = (await api('GET', 'shop-offers')).data.offers; $('[data-list]', el).innerHTML = R.offerRows(list); };
+    await load();
+    $('[data-add]').onclick = () => offerDialog(null, load);
+    el.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-id]'); if (tr && e.target.closest('[data-edit]')) offerDialog(list.find((o) => String(o.id) === tr.dataset.id), load); });
+  };
+
+  function offerDialog(offer, done) {
+    const o = offer || { kind: 'percent', applies_to: 'both', active: true, show_strip: true };
+    const f = (k, label, hint = '', type = 'text', extra = '') => `<div class="field" data-wrap="${k}"><label for="o-${k}">${h(label)}</label><input class="input" id="o-${k}" data-k="${k}" type="${type}" value="${h(o[k] ?? '')}" ${extra}>${hint ? `<span class="hint">${h(hint)}</span>` : ''}</div>`;
+    const pick = (k, label, opts) => `<div class="field"><label for="o-${k}">${h(label)}</label><select class="select" id="o-${k}" data-k="${k}">${opts.map(([v, t]) => `<option value="${v}"${o[k] === v ? ' selected' : ''}>${h(t)}</option>`).join('')}</select></div>`;
+    const num = 'min="0" step="0.01" inputmode="decimal"';
+    const m = modal({ title: offer ? 'Edit offer' : 'New offer', wide: true, body: `
+      <div class="grid-2">${f('name', 'Name customers see', 'Such as "Winter offer".', 'text', 'maxlength="60"')}${f('code', 'Code (optional)', 'Leave empty and the discount applies by itself.', 'text', 'maxlength="20" autocomplete="off" style="text-transform:uppercase"')}</div>
+      <div class="grid-3">${pick('applies_to', 'For', [['both', 'Products and rentals'], ['sale', 'Products only'], ['rental', 'Rentals only']])}${pick('kind', 'Discount type', [['percent', 'Percentage'], ['fixed', 'Fixed amount']])}${f('value', 'Percent off', '', 'number', num)}</div>
+      <div class="grid-3">${f('starts_on', 'First day (optional)', '', 'date')}${f('ends_on', 'Last day (optional)', 'Runs until midnight that day.', 'date')}${f('usage_limit', 'Total uses (optional)', 'Empty means no limit.', 'number', 'min="1" step="1" inputmode="numeric"')}</div>
+      <div class="grid-2">${f('min_spend', 'Minimum spend in rupees (optional)', 'Before delivery and deposit.', 'number', num)}${f('max_discount', 'Most it can take off in rupees (optional)', '', 'number', num)}</div>
+      <label class="switch switch-row"><input type="checkbox" data-k="active" ${o.active ? 'checked' : ''}><span><strong>Offer is on</strong><small>Off stops it at once. Orders already placed keep their discount.</small></span></label>
+      <label class="switch switch-row"><input type="checkbox" data-k="show_strip" ${o.show_strip ? 'checked' : ''}><span><strong>Show at the top of the website</strong><small>One line above the menu on every page, with the code if there is one. The newest offer shows if there are several.</small></span></label>
+      <p class="muted small">The discount never touches delivery or a rental deposit.</p>`,
+    foot: `${offer && !offer.uses ? '<button class="btn" data-del>Delete</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Save</button>` });
+    const sync = () => {
+      const pc = val(m.el, '[data-k="kind"]') === 'percent';
+      $('label[for="o-value"]', m.el).textContent = pc ? 'Percent off' : 'Rupees off';
+      $('[data-wrap="max_discount"]', m.el).hidden = !pc;
+    };
+    sync(); $('[data-k="kind"]', m.el).onchange = sync;
+    $('[data-ok]', m.el).onclick = (e) => run(e.currentTarget, async () => {
+      const body = { id: offer ? offer.id : null };
+      $$('[data-k]', m.el).forEach((i) => { body[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.value; });
+      await api(offer ? 'PUT' : 'POST', 'shop-offers', body);
+      m.close(true); toast('Offer saved');
+    }, done);
+    const del = $('[data-del]', m.el);
+    if (del) del.onclick = async (e) => {
+      const btn = e.currentTarget;
+      if (await confirmBox('Delete this offer?', 'Nobody has used it yet, so nothing else changes.', { ok: 'Delete', danger: true })) run(btn, async () => { await api('DELETE', `shop-offers?id=${offer.id}`); m.close(true); toast('Offer deleted'); }, done);
+    };
   }
 
   /* Shop settings */

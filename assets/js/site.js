@@ -47,6 +47,37 @@ if (searchBtn) {
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setMenu(false); setSearch(false); } });
 
+/* ---------- Offer strip ----------
+   Pages are cached, so the strip is checked against the server: an ended offer goes away at once. */
+const strip = document.getElementById('offer-strip');
+if (strip) {
+  const OFF = 'medico_offer_off';
+  const isOff = (key) => { try { return localStorage.getItem(OFF) === key; } catch { return false; } };
+  const paintStrip = (offer) => {
+    if (!offer || isOff(offer.key)) { strip.hidden = true; return; }
+    if (strip.dataset.offer !== offer.key) {
+      strip.dataset.offer = offer.key;
+      const line = document.createElement('p');
+      const name = Object.assign(document.createElement('strong'), { textContent: offer.name });
+      const link = Object.assign(document.createElement('a'), { textContent: offer.link, href: offer.href });
+      line.append(name, offer.text, ' ', link);
+      const close = Object.assign(document.createElement('button'), { type: 'button', innerHTML: '<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-x"/></svg>' });
+      close.setAttribute('aria-label', 'Hide this offer');
+      strip.replaceChildren(line, close);
+    }
+    strip.hidden = false;
+  };
+  strip.addEventListener('click', (e) => {
+    if (!e.target.closest('button')) return;
+    strip.hidden = true;
+    try { localStorage.setItem(OFF, strip.dataset.offer); } catch { /* private mode: hidden for this page only */ }
+  });
+  // Nothing to sell to someone who is already paying
+  if (!/^\/(checkout|order)\b/.test(window.location.pathname)) {
+    fetch('/api/shop/offers').then((r) => (r.ok ? r.json() : Promise.reject())).then((d) => paintStrip(d.offer)).catch(() => { /* keep what the page came with */ });
+  }
+}
+
 /* ---------- Active page in the shared nav ---------- */
 const page = document.body.dataset.page;
 const navFor = { home: 'home', shop: 'shop', product: 'shop', rental: 'rental', about: 'about', blog: 'blog', post: 'blog' }[page];

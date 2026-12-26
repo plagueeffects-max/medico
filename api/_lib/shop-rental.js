@@ -3,6 +3,7 @@
 const { query, transaction } = require('./db');
 const { isRentable, rupeesToPaise } = require('./shop');
 const { str } = require('./text');
+const offers = require('./offers');
 const { normalisePhone, readConsent, validEmail, validName } = require('./shop-validate');
 
 const MAX_DAYS = 60;
@@ -33,7 +34,8 @@ async function dayUsage(productId, from, to) {
   );
 }
 
-async function createRental(body, ipHash) {
+/** Check the dates and units, find the product and price the rental. Used by the live total and by the request itself. */
+async function priceRental(body) {
   const from = parseDate(body.from);
   const to = parseDate(body.to);
   if (!from || !to) throw fail(400, 'bad_dates', 'Please choose a start and an end date.');
@@ -44,6 +46,21 @@ async function createRental(body, ipHash) {
   const qty = Number(body.qty ?? 1);
   if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) throw fail(400, 'bad_qty', `Please choose 1 to ${MAX_QTY} units.`);
 
+  const [p] = await query(
+    `SELECT id, rent_per_day, rental_deposit, rental_units, rental_enabled, is_visible FROM medico_products WHERE id = $1`,
+    [str(body.productId, 100)]
+  );
+  if (!p || !isRentable(p)) throw fail(409, 'not_rentable', 'This item is not available to rent online. Please send an enquiry.');
+  const rentPaise = rupeesToPaise(p.rent_per_day) * days * qty;
+  const depositPaise = rupeesToPaise(p.rental_deposit) * qty;
+  // The offer is for the rent only. The deposit is the customer's own money.
+  const { offer, discountPaise, codeError } = await offers.pickOffer({ scope: 'rental', basePaise: rentPaise, code: body.code });
+  return { p, from, to, days, qty, rentPaise, depositPaise, offer, discountPaise, codeError, totalPaise: rentPaise - discountPaise + depositPaise };
+}
+const publicPrice = (r) => ({ days: r.days, rentPaise: r.rentPaise, depositPaise: r.depositPaise, discountPaise: r.discountPaise, offer: offers.publicOffer(r.offer), codeError: r.codeError, totalPaise: r.totalPaise });
+const quoteRental = async (body) => publicPrice(await priceRental(body));
+
+async function createRental(body, ipHash) {
   const b = body.buyer || {};
   const name = str(b.name, 300);
   const phone = normalisePhone(b.phone);
@@ -53,11 +70,8 @@ async function createRental(body, ipHash) {
   if (email && !validEmail(email)) throw fail(400, 'bad_buyer', 'Please enter a full email address, such as name@gmail.com, or leave it empty.');
   if (!readConsent(body.consent).data) throw fail(400, 'consent_required', 'Please tick the box to agree to how we use your details.');
 
-  const [p] = await query(
-    `SELECT id, rent_per_day, rental_deposit, rental_units, rental_enabled, is_visible FROM medico_products WHERE id = $1`,
-    [str(body.productId, 100)]
-  );
-  if (!p || !isRentable(p)) throw fail(409, 'not_rentable', 'This item is not available to rent online. Please send an enquiry.');
+  const r = await priceRental(body);
+  const { p, from, to, qty } = r;
   if (qty > p.rental_units) throw fail(409, 'no_availability', 'We do not have that many units to rent.');
 
   const [lim] = await query(
@@ -73,15 +87,19 @@ async function createRental(body, ipHash) {
   const full = usage.find((u) => u.used + qty > p.rental_units);
   if (full) throw fail(409, 'no_availability', `Not enough units are free on ${full.day}. Please try other dates.`, { firstFullDay: full.day });
 
-  const rentPaise = rupeesToPaise(p.rent_per_day) * days * qty;
-  const depositPaise = rupeesToPaise(p.rental_deposit) * qty;
-  const [row] = await query(
+  const insert = [
     `INSERT INTO medico_rental_requests (product_id, from_date, to_date, qty, buyer_name, buyer_phone, buyer_email,
-       rent_paise, deposit_paise, consent_at, notes)
-     VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,now(),$10) RETURNING id`,
-    [p.id, from, to, qty, name, phone, email, rentPaise, depositPaise, `ip=${ipHash}`]
-  );
-  return { requestId: row.id, rentPaise, depositPaise, days };
+       rent_paise, deposit_paise, consent_at, notes, discount_paise, offer_id, offer_label)
+     VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,now(),$10,$11,$12,$13) RETURNING id`,
+    [p.id, from, to, qty, name, phone, email, r.rentPaise, r.depositPaise, `ip=${ipHash}`, r.discountPaise, r.offer ? r.offer.id : null, offers.labelOf(r.offer)],
+  ];
+  try {
+    const done = await transaction([...offers.guard(r.offer), insert]);
+    return { requestId: done[done.length - 1][0].id, ...publicPrice(r) };
+  } catch (err) {
+    if (!(err.code === '22012' || /division by zero/i.test(err.message || ''))) throw err;
+    throw fail(409, 'price_changed', 'The offer has changed. Please check the new total and send again.', { quote: await quoteRental(body) });
+  }
 }
 
 /**
@@ -104,4 +122,4 @@ async function confirmRental(id) {
   return res[1].length === 1;
 }
 
-module.exports = { createRental, confirmRental, dayUsage };
+module.exports = { createRental, quoteRental, confirmRental, dayUsage };

@@ -1,9 +1,10 @@
 // Shop API (one Vercel function). Routes, via vercel.json: /api/shop/<name>
-//   POST quote | order | verify | rental      GET order?id= with an X-Order-Token header (kept out of URLs, so out of logs)      (webhook: api/shop-webhook.js)
+//   POST quote | order | verify | rental | rental-quote      GET offers      GET order?id= with an X-Order-Token header (kept out of URLs, so out of logs)      (webhook: api/shop-webhook.js)
 // Test-mode Razorpay unless RAZORPAY_MODE=live (see api/_lib/shop-razorpay.js).
 const { getQuery, pathOf, readBody, send, ipHash } = require('./_lib/http');
 const orders = require('./_lib/shop-orders');
-const { createRental } = require('./_lib/shop-rental');
+const { createRental, quoteRental } = require('./_lib/shop-rental');
+const { stripOffer } = require('./_lib/offers');
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
@@ -18,6 +19,9 @@ const ROUTES = {
   quote: post((b) => orders.quote(b)),
   verify: post((b) => orders.verifyPayment(b)),
   rental: post((b, req) => createRental(b, ipHash(req))),
+  'rental-quote': post((b) => quoteRental(b)),
+  // The offer for the strip at the top of the site. It is only an announcement, so a failure shows none.
+  offers: async (req, res) => send(res, 200, { success: true, offer: await stripOffer().catch(() => null) }, { 'Cache-Control': 'public, s-maxage=60' }),
 };
 // order: GET reads the buyer's own order (token required), POST creates one
 ROUTES.order = async (req, res) => {

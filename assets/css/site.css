@@ -332,6 +332,21 @@ ul, ol { list-style: none; }
    Thin ink bar above the header: who we are + how to reach us.
    Scrolls away; the header below stays pinned. */
 
+/* ---------- Offer strip: one quiet line above the header ---------- */
+.offer-strip { position: relative; padding: 10px 56px; background: var(--ink); color: #fff; font-size: 14px; line-height: 1.45; text-align: center; }
+.offer-strip[hidden] { display: none; }
+.offer-strip p { margin: 0; color: inherit; font-size: inherit; text-wrap: balance; }
+.offer-strip strong { margin-right: 6px; font-weight: 700; }
+.offer-strip a { margin-left: 8px; font-weight: 600; white-space: nowrap; color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+.offer-strip button { position: absolute; top: 50%; right: 6px; display: grid; place-items: center; width: 44px; height: 44px; border: 0; background: none; color: rgba(255, 255, 255, 0.7); transform: translateY(-50%); cursor: pointer; }
+.offer-strip button:hover { color: #fff; }
+.offer-strip :is(a, button):focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.offer-strip .icon { width: 16px; height: 16px; }
+@media (max-width: 760px) {
+  .offer-strip { padding: 10px 48px 10px 16px; font-size: 13.5px; text-align: left; }
+  .offer-strip a { margin-left: 4px; }
+}
+
 /* ---------- Header ----------
    Frosted white bar (Apple sub-nav recipe): logo · centred nav · search + quote.
    Always visible; gains a soft shadow once the page scrolls. */

@@ -19,20 +19,22 @@
   <link rel="manifest" href="/favicon/site.webmanifest">
   <link rel="preload" href="/assets/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/inter-800.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css?v=14">
+  <link rel="stylesheet" href="/assets/css/site.css?v=15">
   <script>document.documentElement.classList.add('js');</script>
   <script src="/assets/vendor/gsap.min.js" defer></script>
   <script src="/assets/vendor/ScrollTrigger.min.js" defer></script>
   <script src="/assets/vendor/SplitText.min.js" defer></script>
-  <script src="/assets/js/site.js?v=12" defer></script>
+  <script src="/assets/js/site.js?v=13" defer></script>
   <!-- /@head -->
-  <link rel="stylesheet" href="/assets/css/shop.css?v=8">
+  <link rel="stylesheet" href="/assets/css/shop.css?v=9">
 </head>
 
 <body data-page="shop">
   <a href="#main" class="skip-link">Skip to content</a>
 
   <!-- @header -->
+  <aside class="offer-strip" id="offer-strip" aria-label="Current offer" hidden></aside>
+  <script>try { var s = document.getElementById('offer-strip'); if (s.dataset.offer && localStorage.getItem('medico_offer_off') === s.dataset.offer) s.hidden = true; } catch (e) { /* private mode */ }</script>
   <link rel="stylesheet" href="/assets/css/shop-header.css?v=1">
   <header class="site-header" id="site-header">
     <div class="container header-inner">
@@ -122,7 +124,7 @@
       </div>
     </div>
     <span class="scroll-progress" aria-hidden="true"></span>
-    <script src="/assets/js/cart.js?v=1" defer></script>
+    <script src="/assets/js/cart.js?v=2" defer></script>
   </header>
   <!-- /@header -->
 
@@ -210,10 +212,12 @@
               <ul class="sum-lines" id="co-lines"></ul>
               <dl class="sum-rows">
                 <div><dt>Subtotal</dt><dd id="co-subtotal"></dd></div>
+                <div class="sum-discount" id="co-discount" hidden><dt></dt><dd></dd></div>
                 <div><dt>Delivery</dt><dd id="co-delivery"></dd></div>
                 <div class="sum-total"><dt>Total to pay</dt><dd id="co-total"></dd></div>
               </dl>
               <p class="sum-note">Prices include GST. <a href="/cart.html">Change cart</a></p>
+              <p class="sum-note" id="co-code-note" role="status"></p>
             </section>
 
             <div class="co-consent">
@@ -386,6 +390,6 @@
   <!-- /@dialog -->
 
   <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-  <script src="/assets/js/checkout.js?v=1" defer></script>
+  <script src="/assets/js/checkout.js?v=2" defer></script>
 </body>
 </html>

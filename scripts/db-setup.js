@@ -155,6 +155,34 @@ async function shopSchema() {
   )`);
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_rental_requests_dates ON medico_rental_requests(product_id, from_date, to_date)`);
 
+  // Discounts and coupon codes (api/_lib/offers.js). No code = applies by itself. Money columns are rupees, like product prices.
+  await q(`CREATE TABLE IF NOT EXISTS medico_offers (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(60) NOT NULL,
+    code VARCHAR(20) UNIQUE,
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('percent','fixed')),
+    value NUMERIC(12,2) NOT NULL CHECK (value > 0),
+    applies_to VARCHAR(10) NOT NULL CHECK (applies_to IN ('sale','rental','both')),
+    min_spend NUMERIC(12,2) NOT NULL DEFAULT 0,
+    max_discount NUMERIC(12,2),
+    starts_at TIMESTAMPTZ,
+    ends_at TIMESTAMPTZ,
+    usage_limit INT CHECK (usage_limit IS NULL OR usage_limit > 0),
+    active BOOLEAN NOT NULL DEFAULT FALSE,
+    show_strip BOOLEAN NOT NULL DEFAULT FALSE,
+    version INT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+  // What was taken off, kept on the order itself so later offer edits never change it
+  for (const t of ['medico_orders', 'medico_rental_requests']) {
+    await q(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS discount_paise INT NOT NULL DEFAULT 0 CHECK (discount_paise >= 0)`);
+    await q(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS offer_id INT`);
+    await q(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS offer_label VARCHAR(90)`);
+    await q(`CREATE INDEX IF NOT EXISTS idx_${t}_offer ON ${t}(offer_id) WHERE offer_id IS NOT NULL`);
+  }
+  await q(`ALTER TABLE medico_order_items ADD COLUMN IF NOT EXISTS discount_paise INT NOT NULL DEFAULT 0 CHECK (discount_paise >= 0)`);
+
   // Every stock change writes one row here, in the same transaction as the change
   await q(`CREATE TABLE IF NOT EXISTS medico_stock_moves (
     id SERIAL PRIMARY KEY,

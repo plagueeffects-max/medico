@@ -110,8 +110,41 @@
     set(o) { try { if (o) sessionStorage.setItem(OPEN, JSON.stringify(o)); else sessionStorage.removeItem(OPEN); } catch { /* private mode */ } },
   };
 
+  // The discount code typed in the cart, kept for the checkout page of this visit
+  const CODE = 'medico_code';
+  const code = {
+    get() { try { return sessionStorage.getItem(CODE) || ''; } catch { return code.memory || ''; } },
+    set(v) { code.memory = v; try { if (v) sessionStorage.setItem(CODE, v); else sessionStorage.removeItem(CODE); } catch { /* private mode */ } },
+  };
+
+  /** The "Discount code" field, for the cart and the rental form. Returns show(quote). */
+  function codeBox(root, store, refresh) {
+    const input = h('input', { id: `${root.id}-input`, type: 'text', maxlength: 20, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', 'aria-describedby': `${root.id}-note` });
+    const note = h('p', { class: 'code-note', id: `${root.id}-note`, role: 'status' });
+    const apply = () => { store.set(input.value.trim().toUpperCase()); if (input.value.trim()) refresh(); else note.textContent = 'Type your code first.'; };
+    const entry = h('div', { class: 'code-entry' }, h('label', { for: input.id }, 'Discount code'),
+      h('div', { class: 'code-row' }, input, h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: apply }, 'Apply')));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+    root.append(entry, note);
+    return (q) => {
+      if (!q) return;
+      const on = q.offer && q.offer.code;
+      entry.hidden = Boolean(on);
+      clear(note);
+      if (on) note.append(`Code ${on} applied. `, h('button', { type: 'button', class: 'link-btn', onclick: () => { store.set(''); input.value = ''; refresh(); } }, 'Remove'));
+      else if (q.codeError) { note.textContent = q.codeError; store.set(''); }
+      note.classList.toggle('is-error', !on && Boolean(q.codeError));
+    };
+  }
+  /** The discount line of a price summary. Hidden when there is none. */
+  const paintDiscount = (row, paise, label) => {
+    row.hidden = !paise;
+    row.querySelector('dt').textContent = label ? `Discount: ${label}` : 'Discount';
+    row.querySelector('dd').textContent = paise ? `−${money(paise)}` : '';
+  };
+
   const Cart = {
-    openOrder,
+    openOrder, code, codeBox, paintDiscount,
     items: read,
     count: () => read().reduce((n, i) => n + i.qty, 0),
     get persisted() { return persisted; },
@@ -130,9 +163,9 @@
       write(read().map((i) => (i.id === id ? { id, qty: q } : i)).filter((i) => i.qty >= 1));
     },
     remove: (id) => write(read().filter((i) => i.id !== id)),
-    clear: () => write([]),
+    clear() { write([]); code.set(''); },
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    quote: (items, pincode) => api('quote', { method: 'POST', body: { items, ...(pincode ? { pincode } : {}), ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } }),
+    quote: (items, pincode) => api('quote', { method: 'POST', body: { items, ...(pincode ? { pincode } : {}), ...(code.get() ? { code: code.get() } : {}), ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } }),
     MAX_QTY, h, icon, money, api, messageFor,
   };
   Cart.empty = clear; // Cart.clear() empties the cart; Cart.empty(node) empties a DOM node
@@ -170,6 +203,7 @@
 
     if (!persisted) $('cart-storage').hidden = false;
 
+    const showCode = codeBox($('cart-code'), code, () => requote());
     const say = (text) => { statusEl.textContent = text || ''; };
 
     function lineProblem(l) {
@@ -220,6 +254,8 @@
 
     function renderSummary(q) {
       $('sum-subtotal').textContent = q ? money(q.subtotalPaise) : '…';
+      paintDiscount($('sum-discount'), q ? q.discountPaise : 0, q && q.offer ? q.offer.name : '');
+      showCode(q);
       $('sum-delivery').textContent = q ? (q.deliveryPaise ? money(q.deliveryPaise) : 'Free') : '…';
       $('sum-total').textContent = q ? money(q.totalPaise) : '…';
       let note = '';

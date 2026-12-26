@@ -1,0 +1,189 @@
+// Discounts and coupon codes, for products and rentals. The server alone decides what an offer is worth.
+// An offer without a code applies by itself; with a code the buyer types it. One offer per order: the better one wins.
+// Uses are counted from live orders and rentals, never kept in a counter, so a cancelled order gives its use back.
+const { query, withTimeout } = require('./db');
+const { rupeesToPaise, formatPaise } = require('./shop');
+const { str } = require('./text');
+
+const fail = (status, code, message, extra) => Object.assign(new Error(message), { status, code, extra });
+const MIN_PAYABLE = 100; // Razorpay refuses an order of nothing, so Re 1 always stays
+
+const LIVE = `o.active AND (o.starts_at IS NULL OR o.starts_at <= now()) AND (o.ends_at IS NULL OR o.ends_at > now())`;
+/** Uses so far. `skip` is the parameter holding an order id to leave out (the buyer's own unpaid order). */
+const used = (skip) => `((SELECT count(*) FROM medico_orders x WHERE x.offer_id = o.id AND x.status NOT IN ('cancelled','expired')${skip ? ` AND x.id <> ${skip}` : ''})
+  + (SELECT count(*) FROM medico_rental_requests y WHERE y.offer_id = o.id AND y.status <> 'cancelled'))::int`;
+const cleanCode = (v) => str(v, 40).toUpperCase().replace(/\s+/g, '');
+const lastDay = (col) => `to_char((${col} AT TIME ZONE 'Asia/Kolkata') - interval '1 second', 'YYYY-MM-DD')`;
+
+/** What this offer takes off, in paise. 0 when the spend is too low. */
+function discountOf(o, basePaise) {
+  if (basePaise < (rupeesToPaise(o.min_spend) || 0)) return 0;
+  let d = o.kind === 'percent' ? Math.round((basePaise * Number(o.value)) / 100) : rupeesToPaise(o.value);
+  if (o.kind === 'percent' && o.max_discount !== null) d = Math.min(d, rupeesToPaise(o.max_discount));
+  return Math.max(0, Math.min(d, basePaise - MIN_PAYABLE));
+}
+
+const whyNot = (o, scope, basePaise) => {
+  if (!o || !o.active || o.not_started) return 'This code is not valid.';
+  if (o.ended) return 'This code has ended.';
+  if (o.applies_to !== 'both' && o.applies_to !== scope) return scope === 'sale' ? 'This code is for rentals only.' : 'This code is for products only, not rentals.';
+  if (o.usage_limit !== null && o.uses >= o.usage_limit) return 'This code has been used up.';
+  const min = rupeesToPaise(o.min_spend) || 0;
+  if (basePaise < min) return `This code needs a spend of ${formatPaise(min).replace('Rs ', '₹')} or more.`;
+  return '';
+};
+
+/** The best offer for this amount. A bad code never fails the quote: it comes back as codeError. */
+async function pickOffer({ scope, basePaise, code, skipOrder = '' }) {
+  const none = { offer: null, discountPaise: 0, codeError: '' };
+  const typed = cleanCode(code);
+  if (!(basePaise > 0)) return none;
+  const rows = await query(
+    `SELECT o.*, ${used('$2')} AS uses, COALESCE(o.ends_at <= now(), FALSE) AS ended, COALESCE(o.starts_at > now(), FALSE) AS not_started
+       FROM medico_offers o WHERE (o.code IS NULL AND ${LIVE}) OR o.code = $1`, [typed, skipOrder]);
+  let best = none;
+  for (const o of rows.filter((r) => !r.code && !whyNot(r, scope, basePaise))) {
+    const d = discountOf(o, basePaise);
+    if (d > best.discountPaise) best = { offer: o, discountPaise: d, codeError: '' };
+  }
+  if (!typed) return best;
+  const o = rows.find((r) => r.code === typed);
+  const why = whyNot(o, scope, basePaise);
+  if (why) return { ...best, codeError: why };
+  const d = discountOf(o, basePaise);
+  if (d > best.discountPaise) return { offer: o, discountPaise: d, codeError: '' };
+  return { ...best, codeError: best.offer ? `${best.offer.name} already saves you more, so we kept that.` : 'This code takes nothing off this order.' };
+}
+
+/** What the buyer may see about the offer used. */
+const publicOffer = (o) => (o ? { name: o.name, code: o.code || '' } : null);
+
+/** Kept on the order: "Winter offer (WINTER10)". */
+const labelOf = (o) => (o ? `${o.name}${o.code ? ` (${o.code})` : ''}` : null);
+
+/** Share a discount over the lines so that the parts add up to it exactly. */
+function shareOut(discountPaise, amounts) {
+  const sum = amounts.reduce((a, b) => a + b, 0);
+  let run = 0; let given = 0;
+  return amounts.map((a) => { run += a; const upTo = sum ? Math.floor((discountPaise * run) / sum) : 0; const part = upTo - given; given = upTo; return part; });
+}
+
+/**
+ * Statements that go at the start of the order's transaction: lock the offer, then check it is still the one
+ * that was priced and still has a use left. If not, 1 / count(*) divides by zero and everything rolls back.
+ */
+const guard = (o) => (o ? [
+  [`SELECT id FROM medico_offers WHERE id = $1 FOR UPDATE`, [o.id]],
+  [`SELECT (1 / count(*))::int AS ok FROM medico_offers o WHERE o.id = $1 AND o.version = $2 AND ${LIVE} AND (o.usage_limit IS NULL OR ${used()} < o.usage_limit)`, [o.id, o.version]],
+] : []);
+
+// ---------- the strip on the website ----------
+
+const day = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const money = (v) => formatPaise(rupeesToPaise(v)).replace('Rs ', '₹');
+/** The offer in one plain line, always written from its real terms. */
+function describe(o) {
+  const off = o.kind === 'percent' ? `${Number(o.value)}% off` : `${money(o.value)} off`;
+  const what = { sale: 'products', rental: 'rentals', both: 'products and rentals' }[o.applies_to];
+  return [`${off} ${what}`,
+    Number(o.min_spend) > 0 ? ` over ${money(o.min_spend)}` : '',
+    o.kind === 'percent' && o.max_discount !== null ? `, up to ${money(o.max_discount)}` : '',
+    o.code ? ` with code ${o.code}` : '',
+    o.last_day ? `, until ${day(o.last_day)}` : ''].join('');
+}
+
+/**
+ * The offer for the strip, or null. Only one that a visitor can really use now: a product offer needs an open shop
+ * with something on sale, a rental offer needs something open for booking.
+ */
+async function stripOffer() {
+  const [o] = await withTimeout(query(
+    `SELECT o.*, ${lastDay('o.ends_at')} AS last_day,
+            EXISTS (SELECT 1 FROM medico_products WHERE is_visible AND sale_enabled)
+              AND EXISTS (SELECT 1 FROM medico_admin_settings WHERE key = 'shop_open' AND value::text = 'true') AS can_buy,
+            EXISTS (SELECT 1 FROM medico_products WHERE is_visible AND rental_enabled) AS can_rent
+       FROM medico_offers o
+      WHERE o.show_strip AND ${LIVE} AND (o.usage_limit IS NULL OR ${used()} < o.usage_limit)
+      ORDER BY o.created_at DESC`).then((rows) => rows.filter((r) => (r.can_buy && r.applies_to !== 'rental') || (r.can_rent && r.applies_to !== 'sale'))), 2000);
+  if (!o) return null;
+  const rent = o.applies_to === 'rental' || !o.can_buy;
+  return { key: `${o.id}.${o.version}`, name: o.name, text: describe(o), href: rent ? '/rental.html' : '/shop.html', link: rent ? 'See rentals' : 'See products' };
+}
+
+// ---------- admin ----------
+
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+function clean(b) {
+  const bad = (m) => fail(400, 'bad_offer', m);
+  const number = (v, label, { min, max }) => {
+    if (v === '' || v === null || v === undefined) return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < min || n > max) throw bad(`${label} must be between ${min} and ${max}.`);
+    return Math.round(n * 100) / 100;
+  };
+  const name = str(b.name, 60).replace(/[\u0000-\u001f\u007f]/g, ' ');
+  if (name.length < 3) throw bad('Give the offer a name customers will see, such as "Winter offer".');
+  const code = cleanCode(b.code);
+  if (code && !/^[A-Z0-9-]{3,20}$/.test(code)) throw bad('A code is 3 to 20 letters, numbers or dashes.');
+  if (!['percent', 'fixed'].includes(b.kind)) throw bad('Choose a percentage or an amount.');
+  if (!['sale', 'rental', 'both'].includes(b.applies_to)) throw bad('Choose what the offer is for.');
+  const value = number(b.value, b.kind === 'percent' ? 'The percentage' : 'The amount', b.kind === 'percent' ? { min: 1, max: 90 } : { min: 1, max: 500000 });
+  if (value === null) throw bad(b.kind === 'percent' ? 'Enter the percentage.' : 'Enter the amount.');
+  const limit = number(b.usage_limit, 'The number of uses', { min: 1, max: 100000 });
+  if (limit !== null && !Number.isInteger(limit)) throw bad('The number of uses must be a whole number.');
+  const from = str(b.starts_on, 10); const to = str(b.ends_on, 10);
+  if ((from && !isDate(from)) || (to && !isDate(to))) throw bad('Check the dates.');
+  if (from && to && to < from) throw bad('The last day must be on or after the first day.');
+  return {
+    name, code: code || null, kind: b.kind, value, applies_to: b.applies_to,
+    min_spend: number(b.min_spend, 'The minimum spend', { min: 0, max: 500000 }) || 0,
+    max_discount: b.kind === 'percent' ? number(b.max_discount, 'The most it takes off', { min: 1, max: 500000 }) : null,
+    starts_on: from || null, ends_on: to || null, usage_limit: limit, active: b.active === true, show_strip: b.show_strip === true,
+  };
+}
+
+async function listOffers() {
+  const rows = await query(
+    `SELECT o.id, o.name, o.code, o.kind, o.value, o.applies_to, o.min_spend, o.max_discount, o.usage_limit, o.active, o.show_strip,
+            to_char(o.starts_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS starts_on, ${lastDay('o.ends_at')} AS ends_on, ${lastDay('o.ends_at')} AS last_day, ${used()} AS uses,
+            CASE WHEN NOT o.active THEN 'off' WHEN o.ends_at <= now() THEN 'ended' WHEN o.starts_at > now() THEN 'scheduled'
+                 WHEN o.usage_limit IS NOT NULL AND ${used()} >= o.usage_limit THEN 'used_up' ELSE 'live' END AS state, o.version
+       FROM medico_offers o ORDER BY o.created_at DESC`);
+  const strip = await stripOffer().catch(() => null);
+  return { offers: rows.map(({ version, ...o }) => ({ ...o, summary: describe(o), on_strip: Boolean(strip) && strip.key === `${o.id}.${version}` })) };
+}
+
+const FIELDS = ['name', 'code', 'kind', 'value', 'applies_to', 'min_spend', 'max_discount', 'usage_limit', 'active', 'show_strip'];
+async function saveOffer(b, actor) {
+  const o = clean(b);
+  const id = Number(b.id) || null;
+  const p = [...FIELDS.map((k) => o[k]), o.starts_on, o.ends_on];
+  const start = `($11::date)::timestamp AT TIME ZONE 'Asia/Kolkata'`;
+  const end = `(($12::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')`;
+  // The change and its audit row are one statement, so neither can exist without the other
+  const log = `, a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $13, $14, 'offer', id::text, $15::jsonb FROM s) SELECT id FROM s`;
+  const tail = [str(actor, 200) || 'unknown', id ? 'offer_edit' : 'offer_create', JSON.stringify(o)];
+  try {
+    const rows = id
+      ? await query(`WITH s AS (UPDATE medico_offers SET ${FIELDS.map((k, i) => `${k} = $${i + 1}`).join(', ')}, starts_at = ${start}, ends_at = ${end}, version = version + 1, updated_at = now() WHERE id = $16 RETURNING id)${log}`, [...p, ...tail, id])
+      : await query(`WITH s AS (INSERT INTO medico_offers (${FIELDS.join(', ')}, starts_at, ends_at) VALUES (${FIELDS.map((_, i) => `$${i + 1}`).join(', ')}, ${start}, ${end}) RETURNING id)${log}`, [...p, ...tail]);
+    if (!rows.length) throw fail(404, 'not_found', 'Offer not found.');
+    return { id: rows[0].id };
+  } catch (err) {
+    if (err.code === '23505' || /duplicate key/i.test(err.message || '')) throw fail(409, 'code_taken', 'Another offer already uses this code.');
+    throw err;
+  }
+}
+
+/** Only an offer nobody has used can be deleted; a used one is switched off, so old orders keep their reason. */
+async function deleteOffer(id, actor) {
+  const rows = await query(
+    `WITH s AS (DELETE FROM medico_offers o WHERE o.id = $1 AND NOT EXISTS (SELECT 1 FROM medico_orders WHERE offer_id = o.id)
+        AND NOT EXISTS (SELECT 1 FROM medico_rental_requests WHERE offer_id = o.id) RETURNING id, name),
+      a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $2, 'offer_delete', 'offer', id::text, jsonb_build_object('name', name) FROM s)
+     SELECT id FROM s`, [Number(id) || 0, str(actor, 200) || 'unknown']);
+  if (!rows.length) throw fail(409, 'offer_used', 'This offer has been used, so it cannot be deleted. Switch it off instead.');
+  return { deleted: true };
+}
+
+module.exports = { pickOffer, publicOffer, labelOf, shareOut, guard, discountOf, describe, stripOffer, listOffers, saveOffer, deleteOffer };

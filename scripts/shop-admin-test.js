@@ -611,6 +611,36 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     await okData(call('PUT', 'shop-settings', { shop_default_gst: '' }));
   });
 
+  await test('offers: created, edited, listed, audited; bad input and a taken code refused; a used one cannot be deleted', async () => {
+    const good = { name: 'Winter offer', code: 'winter 10', kind: 'percent', value: '10', applies_to: 'both', min_spend: '', max_discount: '', usage_limit: '', starts_on: '2026-12-01', ends_on: '2099-01-31', active: true, show_strip: true };
+    const { id } = await okData(call('POST', 'shop-offers', good));
+    const find = async () => (await okData(call('GET', 'shop-offers'))).offers.find((o) => o.id === id);
+    let o = await find();
+    assert.deepStrictEqual([o.code, o.starts_on, o.ends_on, o.state, o.uses], ['WINTER10', '2026-12-01', '2099-01-31', 'live', 0]);
+    for (const bad of [{ name: '' }, { code: 'a b!' }, { kind: 'free' }, { value: '95' }, { value: '' }, { value: 'x' }, { applies_to: 'all' }, { usage_limit: '1.5' }, { ends_on: '2026-02-30' }, { ends_on: '2026-01-01' }]) {
+      await rejected(call('POST', 'shop-offers', { ...good, code: 'OTHER', ...bad }), 400);
+    }
+    await rejected(call('POST', 'shop-offers', good), 409);
+    await okData(call('PUT', 'shop-offers', { ...good, id, value: '15', active: false }));
+    o = await find(); assert.strictEqual(o.state, 'off'); assert.strictEqual(Number(o.value), 15);
+    assert.strictEqual((await auditRows('offer_edit')).length, 1);
+    await db.query(`INSERT INTO medico_rental_requests (product_id, from_date, to_date, buyer_name, buyer_phone, rent_paise, deposit_paise, offer_id) VALUES ('x', now(), now(), 'N', '1', 1, 1, $1)`, [id]);
+    await rejected(call('DELETE', 'shop-offers', undefined, { qs: `?id=${id}` }), 409);
+    await db.query('DELETE FROM medico_rental_requests WHERE offer_id = $1', [id]);
+    await okData(call('DELETE', 'shop-offers', undefined, { qs: `?id=${id}` }));
+    assert.strictEqual(await find(), undefined);
+    assert.strictEqual((await call('GET', 'shop-offers', undefined, { login: false })).status, 401);
+  });
+  await test('accountant export: a discount lowers the taxable value and both files show it', async () => {
+    await prod('disc-1', { price: 1120, gst: 12, stock: 5, origin: 'India' });
+    const o = await paidOrder('o-1');
+    await db.query(`UPDATE medico_orders SET discount_paise = 11200, offer_label = 'Winter offer (W)' WHERE id = $1`, [o.id]);
+    await db.query(`UPDATE medico_order_items SET unit_price_paise = 112000, qty = 1, gst_rate = 12, discount_paise = 11200 WHERE order_id = $1`, [o.id]);
+    const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    const file = async (kind) => (await call('GET', 'shop-export', undefined, { qs: `?from=${today}&to=${today}&kind=${kind}` })).text.split('\r\n').find((l) => l.includes(o.id));
+    assert.match(await file('items'), /,1120\.00,112\.00,1008\.00,900\.00,108\.00$/);
+    assert.match(await file('orders'), /,112\.00,Winter offer \(W\),/);
+  });
   await test('existing public shop API still works against the admin-edited data', async () => {
     assert.strictEqual(typeof shopApi, 'function');
   });

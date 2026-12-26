@@ -90,6 +90,7 @@
         h('span', {}, `${i.title} × ${i.qty}`),
         h('span', {}, money(i.unitPaise * i.qty)))));
       $('order-subtotal').textContent = money(o.subtotalPaise);
+      C.paintDiscount($('order-discount'), o.discountPaise, o.offerLabel);
       $('order-delivery').textContent = o.deliveryPaise ? money(o.deliveryPaise) : 'Free';
       $('order-total').textContent = money(o.totalPaise);
 

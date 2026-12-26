@@ -33,6 +33,7 @@ const orders = require('../api/_lib/shop-orders');
 const rental = require('../api/_lib/shop-rental');
 const { validEmail, validName } = require('../api/_lib/shop-validate');
 const mail = require('../api/_lib/shop-mail');
+const offers = require('../api/_lib/offers');
 const shopApi = require('../api/shop');
 const shopWebhook = require('../api/shop-webhook');
 const { CSP } = require('../api/_lib/headers');
@@ -99,9 +100,9 @@ const movesSum = async (id) => (await db.query(`SELECT COALESCE(sum(change),0)::
 
 /** Quote then order, like the browser does. */
 async function place(items, o = {}) {
-  const q = await orders.quote({ items });
+  const q = await orders.quote({ items, code: o.code });
   return orders.createOrder({
-    items, buyer: { name: 'Test Buyer', phone: o.phone || nextPhone(), email: '' }, address: addr,
+    items, code: o.code, buyer: { name: 'Test Buyer', phone: o.phone || nextPhone(), email: '' }, address: addr,
     expectedTotalPaise: o.expected ?? q.totalPaise, idempotencyKey: o.key || `key-${crypto.randomBytes(6).toString('hex')}`,
     consent: true, buyerGstin: o.gstin,
   }, o.ip || nextIp());
@@ -807,6 +808,138 @@ async function http(method, url, raw, headers = {}) {
     assert.deepStrictEqual([v.status, v.json.status], [200, 'paid']);
     const bad = await http('POST', '/api/shop/verify', JSON.stringify({ razorpay_order_id: o.json.razorpayOrderId, razorpay_payment_id: p.id, razorpay_signature: 'x' }));
     assert.deepStrictEqual([bad.status, bad.json.success, bad.json.code], [400, false, 'bad_signature']);
+  });
+
+  // ---------- offers ----------
+  await db.query(`UPDATE medico_rental_requests SET status = 'cancelled' WHERE status = 'requested'`);
+  await addProduct('of-a', { price: 999.99, stock: 60 });
+  await addProduct('of-b', { price: 333.33, stock: 60 });
+  const offer = (o) => offers.saveOffer({ kind: 'percent', value: 10, applies_to: 'sale', active: true, name: 'Test offer', ...o }, 'test');
+  const noOffers = () => db.query(`UPDATE medico_offers SET active = FALSE`);
+  const istDay = (n) => new Date(Date.now() + (5.5 * 3600 + n * 86400) * 1000).toISOString().slice(0, 10);
+  const cart = [{ id: 'of-a', qty: 1 }, { id: 'of-b', qty: 2 }]; // 1666.65
+
+  await test('offer: an automatic discount is in the quote, the order, its lines and the amount charged', async () => {
+    await noOffers(); await offer({});
+    const q = await orders.quote({ items: cart });
+    assert.strictEqual(q.discountPaise, 16667);
+    assert.strictEqual(q.totalPaise, 166665 - 16667 + q.deliveryPaise);
+    assert.deepStrictEqual(q.offer, { name: 'Test offer', code: '' });
+    const o = await place(cart);
+    const row = await orderRow(o.orderId);
+    assert.strictEqual(o.amountPaise, q.totalPaise);
+    assert.strictEqual(row.discount_paise, 16667);
+    assert.strictEqual(row.total_paise, row.subtotal_paise - row.discount_paise + row.delivery_paise);
+    const lines = await db.query(`SELECT unit_price_paise * qty AS line, discount_paise FROM medico_order_items WHERE order_id = $1`, [o.orderId]);
+    assert.strictEqual(lines.reduce((n, l) => n + l.discount_paise, 0), 16667);
+    assert.ok(lines.every((l) => l.discount_paise >= 0 && l.discount_paise <= l.line));
+    assert.strictEqual((await orders.getOrder(o.orderId, o.token)).order.discountPaise, 16667);
+    const items = await db.query(`SELECT title, qty, unit_price_paise FROM medico_order_items WHERE order_id = $1`, [o.orderId]);
+    assert.ok(mail.compose(row, items, { email: 'a@b.co', phone: '1' })[0].text.includes('Discount, Test offer: -'));
+  });
+
+  await test('offer: shared out over any lines, the parts always add up and never pass a line', async () => {
+    for (let i = 0; i < 300; i += 1) {
+      const amounts = Array.from({ length: 1 + (i % 7) }, () => 1 + Math.floor(Math.random() * 4e6));
+      const sum = amounts.reduce((a, b) => a + b, 0);
+      const d = Math.floor(Math.random() * sum);
+      const parts = offers.shareOut(d, amounts);
+      assert.strictEqual(parts.reduce((a, b) => a + b, 0), d);
+      assert.ok(parts.every((p, k) => p >= 0 && p <= amounts[k]));
+    }
+  });
+
+  await test('offer: codes. The better of the two wins, and a bad code explains itself without failing the quote', async () => {
+    await noOffers(); await offer({}); await offer({ name: 'Big code', code: 'big20', value: 20, min_spend: 1000 }); await offer({ name: 'Small', code: 'SMALL5', value: 5 });
+    await offer({ name: 'Rent only', code: 'RENT', applies_to: 'rental' }); await offer({ name: 'Over', code: 'OVER', ends_on: istDay(-1) }); await offer({ name: 'Soon', code: 'SOON', starts_on: istDay(2) });
+    const q = (code, items = cart) => orders.quote({ items, code });
+    assert.strictEqual((await q(' Big20 ')).discountPaise, 33333);
+    assert.deepStrictEqual((await q('BIG20')).offer, { name: 'Big code', code: 'BIG20' });
+    const small = await q('SMALL5'); assert.strictEqual(small.discountPaise, 16667); assert.match(small.codeError, /already saves you more/);
+    assert.match((await q('RENT')).codeError, /rentals only/);
+    assert.match((await q('OVER')).codeError, /ended/);
+    assert.match((await q('SOON')).codeError, /not valid/);
+    assert.match((await q("' OR 1=1 --")).codeError, /not valid/);
+    assert.match((await q('BIG20', [{ id: 'of-b', qty: 1 }])).codeError, /₹1,000 or more/);
+    assert.strictEqual((await q('')).codeError, '');
+  });
+
+  await test('offer: a fixed amount never makes an order free, and free delivery is judged before it', async () => {
+    await noOffers(); await offer({ kind: 'fixed', value: 5000 });
+    await saveSettings({ shop_delivery_charge: 100, shop_free_delivery_above: 1000 });
+    try {
+      const q = await orders.quote({ items: cart });
+      assert.strictEqual(q.deliveryPaise, 0); assert.strictEqual(q.totalPaise, 100);
+    } finally { await saveSettings({ shop_delivery_charge: 0, shop_free_delivery_above: 0 }); }
+    await noOffers(); await offer({ value: 50, max_discount: 200 });
+    assert.strictEqual((await orders.quote({ items: cart })).discountPaise, 20000);
+  });
+
+  await test('offer: a limit of one use holds against two buyers, comes back on cancel, and does not block its own holder', async () => {
+    await noOffers(); await offer({ code: 'ONCE', value: 30, usage_limit: 1 });
+    const both = await Promise.allSettled([place(cart, { code: 'ONCE' }), place(cart, { code: 'ONCE' })]);
+    const won = both.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    const withIt = (await Promise.all(won.map((o) => orderRow(o.orderId)))).filter((o) => o.offer_id);
+    assert.strictEqual(withIt.length, 1, 'exactly one order used the code');
+    both.filter((r) => r.status === 'rejected').forEach((r) => assert.strictEqual(r.reason.code, 'price_changed'));
+    assert.match((await orders.quote({ items: cart, code: 'ONCE' })).codeError, /used up/);
+    const holder = won.find((o) => o.orderId === withIt[0].id);
+    const mine = await orders.quote({ items: cart, code: 'ONCE', replaces: { orderId: holder.orderId, token: holder.token } });
+    assert.strictEqual(mine.codeError, ''); assert.ok(mine.discountPaise > 0);
+    await orders.releaseHold(holder.orderId, 'cancelled');
+    assert.strictEqual((await orders.quote({ items: cart, code: 'ONCE' })).codeError, '');
+  });
+
+  await test('offer: used up or edited between pricing and saving. The order is refused with the new total and no stock moves', async () => {
+    await noOffers(); const { id } = await offer({ code: 'RACE', value: 30 });
+    const before = await stockOf('of-a');
+    const real = db.query; // edit the offer after the price is worked out, before the transaction starts
+    const q = await orders.quote({ items: cart, code: 'RACE' });
+    await offer({ id, code: 'RACE', value: 5 });
+    const err = await rejectsWith(place(cart, { code: 'RACE', expected: q.totalPaise }), 'price_changed');
+    assert.strictEqual(err.extra.newTotalPaise, 166665 - 8333); assert.strictEqual(err.extra.quote.discountPaise, 8333);
+    const [stale] = await real(`SELECT id, version - 1 AS version FROM medico_offers WHERE id = $1`, [id]);
+    await assert.rejects(db.transaction(offers.guard(stale)), /division by zero/);
+    assert.strictEqual(await stockOf('of-a'), before);
+  });
+
+  await test('offer: the same request key returns the same order and discount after the offer has ended', async () => {
+    await noOffers(); await offer({ value: 25 });
+    const o = await place(cart, { key: 'offer-replay-key' });
+    await noOffers();
+    const again = await place(cart, { key: 'offer-replay-key' });
+    assert.strictEqual(again.orderId, o.orderId); assert.strictEqual(again.amountPaise, o.amountPaise);
+  });
+
+  await test('offer on a rental: comes off the rent, never the deposit, and the live total matches the request', async () => {
+    await noOffers(); await offer({ name: 'Rent offer', code: 'STAY', value: 20, applies_to: 'rental', usage_limit: 1 });
+    await addProduct('rent-of', { sale: false, stock: null, rent: { perDay: 500, deposit: 5000, units: 3 } });
+    const body = () => rentBody(1, 4, 1, { productId: 'rent-of', code: 'stay' });
+    const q = await rental.quoteRental(body());
+    assert.deepStrictEqual([q.rentPaise, q.discountPaise, q.depositPaise, q.totalPaise], [200000, 40000, 500000, 660000]);
+    const r = await rental.createRental(body(), nextIp());
+    assert.strictEqual(r.totalPaise, q.totalPaise);
+    const [row] = await db.query(`SELECT * FROM medico_rental_requests WHERE id = $1`, [r.requestId]);
+    assert.deepStrictEqual([row.rent_paise, row.discount_paise, row.deposit_paise, row.offer_label], [200000, 40000, 500000, 'Rent offer (STAY)']);
+    const next = await rental.createRental(body(), nextIp());
+    assert.strictEqual(next.discountPaise, 0); assert.match(next.codeError, /used up/);
+    assert.match((await orders.quote({ items: cart, code: 'STAY' })).codeError, /rentals only/);
+  });
+
+  await test('strip: shows a live offer that can be used, in its real terms, and nothing else', async () => {
+    await noOffers();
+    assert.strictEqual(await offers.stripOffer(), null);
+    await offer({ name: 'Hidden', code: 'SECRET' });
+    assert.strictEqual(await offers.stripOffer(), null, 'an offer not marked for the strip stays private');
+    await offer({ name: 'Winter offer', code: 'WINTER', min_spend: 5000, max_discount: 2000, show_strip: true, ends_on: '2099-12-31' });
+    const s = await offers.stripOffer();
+    assert.strictEqual(s.text, '10% off products over ₹5,000, up to ₹2,000 with code WINTER, until 31 Dec');
+    assert.strictEqual(s.href, '/shop.html');
+    await saveSettings({ shop_open: false });
+    try { assert.strictEqual(await offers.stripOffer(), null, 'no product offer while the shop is closed'); } finally { await saveSettings({ shop_open: true }); }
+    const r = await http('GET', '/api/shop/offers', '');
+    assert.strictEqual(r.json.offer.name, 'Winter offer');
+    await noOffers();
   });
 
   await test('invariants: stock is never negative and every change has a stock move', async () => {

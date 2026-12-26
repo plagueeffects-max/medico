@@ -17,6 +17,7 @@ const { saveDraft, saveImproved, startRun, endRun, recentTitles, uniqueSlug, BUD
 const { freshNews } = require('./_lib/ai/news');
 const { catalogueFacts } = require('./_lib/ai/facts');
 const shop = require('./_lib/shop-admin');
+const offers = require('./_lib/offers');
 const { searchCovers, saveCover } = require('./_lib/ai/images');
 
 const ok = (res, data, extra = {}) => send(res, 200, { ok: true, data, ...extra });
@@ -451,6 +452,12 @@ async function shopRentals(req, res, q, user) {
   if (req.method === 'POST') return ok(res, await shop.changeRental(await readBody(req), user.sub));
   return methodNot(res);
 }
+async function shopOffers(req, res, q, user) {
+  if (req.method === 'GET') return ok(res, await offers.listOffers());
+  if (req.method === 'POST' || req.method === 'PUT') return ok(res, await offers.saveOffer({ ...(await readBody(req)), ...(req.method === 'POST' ? { id: null } : {}) }, user.sub));
+  if (req.method === 'DELETE') return ok(res, await offers.deleteOffer(q.id, user.sub));
+  return methodNot(res);
+}
 async function shopSettings(req, res, q, user) {
   if (req.method === 'GET') return ok(res, await shop.getShopSettings(), { audit: await shop.recentAudit({ limit: 30 }) });
   if (req.method === 'PUT') return ok(res, await shop.saveShopSettings(await readBody(req), user.sub));
@@ -458,7 +465,7 @@ async function shopSettings(req, res, q, user) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-settings': shopSettings, login, logout, me, overview, posts, preview, writer, covers, products, inquiries, media, settings, copy };
+const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-offers': shopOffers, 'shop-settings': shopSettings, login, logout, me, overview, posts, preview, writer, covers, products, inquiries, media, settings, copy };
 const PUBLIC = new Set(['login', 'logout']);
 
 /** Same-origin check for state-changing requests (SameSite=Lax plus this blocks CSRF). */

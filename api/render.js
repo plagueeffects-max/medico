@@ -10,6 +10,7 @@ const { postOut, productOut, isIndexable, getPostRow, getProductRow, getPublishe
 const { getSettingsSafe } = require('./_lib/settings');
 const { ldJson, orgLd, abs } = require('./_lib/seo');
 const { escHtml, plainText } = require('./_lib/text');
+const { stripOffer } = require('./_lib/offers');
 
 const CACHE = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=86400' };
 
@@ -226,7 +227,13 @@ module.exports = async (req, res) => {
       const rows = await withTimeout(getProductRows(), 2500).catch(() => null);
       if (rows && rows.length) ed.appendTo('body', inlineData('ssr-products', { products: rows.map(productOut) }));
     }
-    applyCopy(ed, await copyOverrides());
+    // The offer strip arrives with the page, so nothing jumps; site.js then checks it is still running
+    const [offer, copy] = await Promise.all([stripOffer().catch(() => null), copyOverrides()]);
+    if (offer) {
+      ed.attrs(ed.$('#offer-strip'), { hidden: null, 'data-offer': offer.key });
+      ed.inner(ed.$('#offer-strip'), `<p><strong>${escHtml(offer.name)}</strong>${escHtml(offer.text)} <a href="${offer.href}">${offer.link}</a></p><button type="button" aria-label="Hide this offer"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-x"/></svg></button>`);
+    }
+    applyCopy(ed, copy);
     const headers = status === 404 ? { ...CACHE, 'Cache-Control': 'public, s-maxage=60' } : CACHE;
     const s = await getSettingsSafe();
     return send(res, status, withDomain(finalize(ed.edits.length ? ed.toString() : html, page, s)), headers);

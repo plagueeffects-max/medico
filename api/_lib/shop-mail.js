@@ -19,6 +19,7 @@ async function send(key, message) {
 function compose(o, items, s) {
   const bill = [
     ...items.map((i) => `${i.title} x ${i.qty}: ${rupees(i.unit_price_paise * i.qty)}`), '',
+    ...(o.discount_paise ? [`Discount, ${o.offer_label}: -${rupees(o.discount_paise)}`] : []),
     `Delivery: ${o.delivery_paise ? rupees(o.delivery_paise) : 'Free'}`, `Total paid: ${rupees(o.total_paise)}`,
   ];
   const refund = o.status === 'refund_due';

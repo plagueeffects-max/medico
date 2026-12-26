@@ -118,3 +118,12 @@ Source: `C:/Users/Furqan/Documents/medico-live-export` (70 products, 23 categori
 8. **Caching.** Any response with customer data is `Cache-Control: no-store` and noindex. Order tokens never reach analytics or a referrer.
 9. **Personal data** is the minimum needed to deliver. Logs contain order ids, never names, phones, emails or addresses. No card or UPI details ever touch our server.
 10. **Release gate.** 0 high or critical `npm audit` alerts, all tests passing, and the attack review (shop 8) closed before live payment keys are added.
+
+## Offers (`api/_lib/offers.js`, Admin > Offers)
+- An offer is a percentage or a fixed amount, for products, rentals or both. No code: it applies by itself. With a code: the buyer types it. Optional minimum spend, cap, first and last day (India time), total uses.
+- One offer per order. The one that saves more wins.
+- The discount never touches delivery or a rental deposit. Free delivery is judged on the subtotal before the discount.
+- Uses are counted from orders (not cancelled or expired) and rental requests (not cancelled). There is no counter to keep in step.
+- The order transaction locks the offer and checks it again. If it changed or ran out, the buyer gets `price_changed` with the new total and nothing is saved.
+- The discount is stored on the order and on each line, so GST in the export is worked out on what was really paid.
+- The strip above the header shows the newest offer marked for it that can be used now: a product offer needs an open shop. It is hidden on checkout and order pages.
