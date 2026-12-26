@@ -105,3 +105,11 @@ HONESTY
 
 ## Before publishing
 Fix every [NEEDS SOURCE], [FLAG], "Unverified" cell and untraceable number the writer reported.
+
+## Added after testing real drafts
+
+- Answer the question in the first sentences. If a machine stopping could harm the patient, give the backup before anything else.
+- Every section gives a step, a check, a choice or a warning. No section per product, no praise, no stock headings ("Why X matters").
+- No claims credited to nobody ("hospitals report"), and no promises the owner did not supply ("same day", "free consultation").
+- The writer always gets a short list of equipment facts (`EQUIPMENT_FACTS` in `api/_lib/ai/style-guide.js`). Have an engineer check any change to it.
+- The last step reads every sentence against the supplied facts. A person still reads the draft before it is published.

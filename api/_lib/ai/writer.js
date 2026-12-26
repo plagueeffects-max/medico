@@ -2,12 +2,15 @@
 // Rules come from style-guide.js (system prompt) and blog-types.js (per-type instructions).
 const { askJson } = require('./groq');
 const { BLOG_TYPES, TYPE_IDS, typeById } = require('./blog-types');
-const { systemPrompt, DISCLAIMER, BANNED_CONNECTORS, BANNED_FILLERS, LIMITED_WORDS } = require('./style-guide');
+const { systemPrompt, DISCLAIMER, BANNED_CONNECTORS, BANNED_FILLERS, LIMITED_WORDS, VAGUE, EMPTY_HEADING } = require('./style-guide');
 const { sanitizeArticle, countMarkers } = require('../sanitize');
 const { plainText, slugify, escHtml } = require('../text');
 const { PRICE } = require('./facts');
 
 const CATEGORIES = ['Clinical Insights', 'Product Guides', 'Healthcare Infrastructure', 'Patient Care', 'Industry News'];
+// Each model has its own per-minute limit. Planning on smaller ones leaves the chosen model free to write.
+const PICK_MODEL = 'openai/gpt-oss-20b';
+const PLAN_MODEL = 'qwen/qwen3.8-27b';
 const LENGTHS = { short: '700 to 900', medium: '1100 to 1400', long: '1600 to 2000' };
 const clip = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const today = () => new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
@@ -51,14 +54,14 @@ ${productsBlock(facts)}
 Blog types:
 ${types}
 
-Fill the chosen type's fields with reasonable details for an article about these keywords. Only angle, audience, keyword and structure may be guessed. Never invent facts, numbers, prices, client names, results or quotes: leave such fields empty.
+Fill the chosen type's fields with reasonable details for an article about these keywords. Only angle, audience, keyword and structure may be guessed. Never invent facts, numbers, prices, client names, results, quotes or first-hand expertise: leave such fields empty.
 
 Return JSON: {"type": "<type id>", "details": {"<field key>": "<value>"}, "reason": "one sentence on why this type"}`;
-  const { raw } = await askJson({ model: settings.ai_model, system: systemPrompt(settings), user, maxTokens: 1500, deadline, accept: (r) => r && typeof r.details === 'object' });
+  const { raw } = await askJson({ model: PICK_MODEL, system: systemPrompt(settings), user, maxTokens: 1500, deadline, accept: (r) => r && typeof r.details === 'object' });
   const type = TYPE_IDS.includes(typeId) ? typeId : TYPE_IDS.includes(raw.type) ? raw.type : 'guide';
   const fields = typeById(type).fields.map((f) => f.key);
   const details = {};
-  for (const k of fields) if (raw.details[k]) details[k] = clip(raw.details[k], 2000);
+  for (const k of fields) if (raw.details[k] && !['length', 'expertise'].includes(k)) details[k] = clip(raw.details[k], 2000);
   return { type, details, guessed: Object.keys(details), reason: clip(raw.reason, 300) };
 }
 
@@ -74,7 +77,7 @@ ${newsBlock(news)}
 
 ${recentBlock(recentTitles)}
 
-Step 1 only: propose the outline. Do not write the article.
+Step 1 only: propose the outline. Do not write the article. Use 4 to 7 H2 sections, ordered by what the reader must do or decide first.
 ${type.outline}
 Target length: ${details.length || LENGTHS[settings.blog_length] || LENGTHS.medium} words.
 
@@ -85,7 +88,7 @@ Return JSON:
   "sections": [{"level": "h2 or h3", "heading": "", "words": 150, "keyword": "keyword placed here or empty", "draws_on": "which detail this section uses"}],
   "missing_inputs": ["required details that are missing and would improve the article"]
 }`;
-  const { raw, model } = await askJson({ model: settings.ai_model, system: systemPrompt(settings), user, maxTokens: 2500, deadline, accept: (r) => r && Array.isArray(r.sections) && r.sections.length });
+  const { raw, model } = await askJson({ model: PLAN_MODEL, system: systemPrompt(settings), user, maxTokens: 2500, deadline, accept: (r) => r && Array.isArray(r.sections) && r.sections.length });
   return {
     h1: clip(raw.h1, 120),
     coverageMap: Array.isArray(raw.coverage_map) ? raw.coverage_map.slice(0, 20).map((c) => ({ topic: clip(c.topic, 200), topPagesCover: clip(c.top_pages_cover, 20), gap: clip(c.gap, 300), ourAngle: clip(c.our_angle, 400) })) : [],
@@ -116,7 +119,7 @@ ${outline ? `Approved outline (follow it; list any change under outline_deviatio
 
 Write the full article now.
 ${type.write}
-Target length: ${details.length || LENGTHS[settings.blog_length] || LENGTHS.medium} words. Use the full length: give each section enough practical detail to act on.
+Target length: ${details.length || LENGTHS[settings.blog_length] || LENGTHS.medium} words. Reach it with practical detail, never with filler. A shorter article that answers the question beats a padded one.
 
 Return JSON with exactly these keys:
 {
@@ -215,6 +218,8 @@ function problems(html, ctx) {
   add(5, inv.unknownModels, 'Models we did not supply, remove them or use one of our products');
   add(2, inv.untraceableNumbers, 'Numbers nobody supplied. Remove the number, unless it only counts things in the article');
   add(4, (plainText(html).match(LEAKS) || []).slice(0, 1), 'Writing instructions that leaked into the text, remove them');
+  add(3, VAGUE.flatMap((re) => plainText(html).match(re) || []).slice(0, 6).map((x) => clip(x, 120)), 'Promises nobody supplied, or claims credited to nobody. Remove them');
+  add(1, [...html.matchAll(/<h[23]>([\s\S]*?)<\/h[23]>/g)].map((m) => plainText(m[1])).filter((x) => EMPTY_HEADING.test(x)), 'Headings that say nothing. Name the step or question the section answers');
   add(1, a.bannedWords, 'Words to replace');
   add(1, a.headingsWithColons ? [String(a.headingsWithColons)] : [], 'Headings with a colon to reword');
   add(1, a.longSentences > 3 ? [String(a.longSentences)] : [], 'Sentences over 25 words to split');
@@ -233,12 +238,16 @@ async function improveDraft({ content, details = {}, guessed = [], facts, news =
   const tail = at < 0 ? '' : content.slice(at);
   const ctx = { facts, details, guessed, news, settings };
   const before = problems(body, ctx);
-  if (!before.list.length) return null;
-  const user = `Here is a draft article body as HTML. Correct only the problems listed. Keep everything else, including the headings, order and links.
+  const user = `Here is a draft article body as HTML. You are its fact checker. Keep the order, the links and every sentence that passes. Change only what fails.
 
-Problems:
-${before.list.map((p) => `- ${p}`).join('\n')}
-
+Check every sentence:
+- About our company: keep it only if the company facts say it. Delete promises about speed ("same day", "without delay"), stock, approvals, how we buy, or what our engineers do on a visit.
+- About a product: keep it only if the product list below says it. "All of them are approved" fails.
+- About treatment: say what the machine does, never which illness or patient needs it, what it prevents or how well it works. Send that choice to the doctor.
+- A sentence that only praises, repeats an earlier point or says something is important: delete it.
+- Two or more short sentences on one point: join them.
+${before.list.length ? `
+Problems already found:\n${before.list.map((p) => `- ${p}`).join('\n')}\n` : ''}
 ${productsBlock(facts)}
 
 ${newsBlock(news)}
@@ -253,7 +262,8 @@ Return JSON: {"content": "the corrected article body as HTML with the same tags"
   });
   const fixed = tidy(raw.content, ctx);
   const after = problems(fixed, ctx);
-  if (after.score >= before.score || after.words < before.words * 0.7) return null;
+  // Taking out unsupported sentences makes it shorter, so length alone is not held against it
+  if (after.score > before.score + 4 || after.words < before.words * 0.6 || fixed === body) return null;
   const html = `${fixed.trim()}\n${tail}`;
   return { content: html, checks: { ...analyse(html), ...findInvented(html, ctx) } };
 }
@@ -336,6 +346,7 @@ if (require.main === module) {
   assert.deepStrictEqual(inv.inventedPrices, ['₹ 5,20,000']);
   assert.deepStrictEqual(inv.unknownModels, ['Philips IntelliVue MX800']);
   assert.strictEqual(tidy('<p><a href="/product/truscope-m10">a</a> <a href="/product/fake">b</a> <a href="https://x.example">c</a></p>', ctx), '<p><a href="/product/truscope-m10">a</a> b c</p>');
+  assert(problems('<h2>Why power matters</h2><p>Hospitals report more emergency calls in winter.</p>', ctx).list.filter((p) => /credited to nobody|say nothing/.test(p)).length === 2);
   assert(problems('<p>Three-word punchy line: Choose wisely.</p>', ctx).list.some((p) => p.includes('leaked')));
   console.log('writer ok');
 }

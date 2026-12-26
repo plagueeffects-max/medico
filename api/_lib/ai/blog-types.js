@@ -88,8 +88,8 @@ const BLOG_TYPES = [
       { key: 'relationship', label: 'Our relationship', type: 'text' },
       { key: 'cta', label: 'CTA wording', type: 'text' },
     ],
-    outline: 'Plan: relationship disclosure in the first three paragraphs, a short verdict by reader type, one comparison table, a "who should pick which" section.',
-    write: 'Disclose our relationship in the first three paragraphs. Open with a short verdict by reader type, with no single winner for everyone. Include one HTML <table> comparing every option on the same criteria. Leave out any row or column without supplied facts. State a weakness only when the details supply it. Include a section on who should pick which. Neutral tone; no "best overall" unless the supplied details support it.',
+    outline: 'Plan: relationship disclosure as one sentence in the introduction (never a section), a short verdict by reader type, one comparison table, a "who should pick which" section.',
+    write: 'Open with the difference between the options in plain words, then a short verdict by reader type, with no single winner for everyone. Disclose our relationship in one sentence there, not in a section of its own. Include one HTML <table> comparing every option on the same criteria. Leave out any row or column without supplied facts. State a weakness only when the details supply it. Include a section on who should pick which. Neutral tone; no "best overall" unless the supplied details support it.',
     checks: 'Report: anything left out for lack of facts; OUTLINE DEVIATIONS (or "None").',
   },
   {
