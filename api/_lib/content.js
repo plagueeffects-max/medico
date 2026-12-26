@@ -67,7 +67,8 @@ function productOut(row) {
   if (row.country_of_origin) out.countryOfOrigin = row.country_of_origin;
   if (row.importer) out.importer = row.importer;
   if (row.needs_prescription) out.needsPrescription = true;
-  if (row.brochure_url) out.brochureUrl = row.brochure_url;
+  // Imported brochures are bare file names until storage is chosen; only real links are public
+  if (/^(https:\/\/|\/(?!\/))/.test(row.brochure_url || '')) out.brochureUrl = row.brochure_url;
   if ((row.fits || []).length) out.fits = row.fits;
   const rentable = isRentable(row);
   if (rentable) {

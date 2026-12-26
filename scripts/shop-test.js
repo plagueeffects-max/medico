@@ -114,6 +114,8 @@ const ready = {
     assert.strictEqual(productOut(row).originalPrice, null);
     assert.strictEqual(productOut({ ...row, sale_enabled: true }).price, 12);
     assert.strictEqual(productOut({ ...row, source_id: null }).price, 12);
+    assert.ok(!('brochureUrl' in productOut({ ...row, brochure_url: 'file.pdf' })));
+    assert.strictEqual(productOut({ ...row, brochure_url: '/media/file.pdf' }).brochureUrl, '/media/file.pdf');
   });
 
   await test('isBuyable needs price, GST, origin, stock and the sale flag', () => {
