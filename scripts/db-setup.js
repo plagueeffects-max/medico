@@ -164,6 +164,18 @@ async function shopSchema() {
     created_at TIMESTAMPTZ DEFAULT now()
   )`);
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_stock_moves_product ON medico_stock_moves(product_id, created_at DESC)`);
+
+  // Who changed what and when. Holds ids and plain values only, never a buyer's name, phone, email or address.
+  await q(`CREATE TABLE IF NOT EXISTS medico_admin_audit (
+    id SERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor VARCHAR(200) NOT NULL,
+    action VARCHAR(60) NOT NULL,
+    target_type VARCHAR(30) NOT NULL,
+    target_id VARCHAR(100),
+    detail JSONB NOT NULL DEFAULT '{}'::jsonb
+  )`);
+  await q(`CREATE INDEX IF NOT EXISTS idx_medico_admin_audit_target ON medico_admin_audit(target_type, target_id, created_at DESC)`);
 }
 
 async function schema() {
