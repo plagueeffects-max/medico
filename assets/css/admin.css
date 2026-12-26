@@ -1370,7 +1370,7 @@ body.has-savebar .toasts { bottom: 88px; }
 .table td.num { white-space: nowrap; }
 
 /* Shop tables have no photo, so they do not use the .cards layout: plain columns on desktop, label and value rows on a phone */
-.shop-table td { overflow-wrap: anywhere; }
+.shop-table td { overflow-wrap: break-word; }
 .shop-table td small { display: block; }
 .shop-table .title-cell { min-width: 170px; }
 .shop-table .badge { margin: 2px 0; }
