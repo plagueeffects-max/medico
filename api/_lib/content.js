@@ -3,7 +3,7 @@
 const { query, withTimeout } = require('./db');
 const { stripMarkers } = require('./sanitize');
 const { rootPath, readTimeOf, escHtml } = require('./text');
-const { isBuyable, isRentable } = require('./shop');
+const { isBuyable, isRentable, isOfferedForRent } = require('./shop');
 
 const IST = 'Asia/Kolkata';
 const istDate = (d) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: IST }) : '');
@@ -79,6 +79,8 @@ function productOut(row) {
   if (row.source_id && !row.sale_enabled) { out.price = null; out.originalPrice = null; }
   out.buyable = isBuyable(row);
   out.rentable = rentable;
+  // Only the fact, never the rate: the owner has not switched online renting on yet
+  if (isOfferedForRent(row)) out.rentalOffered = true;
   return out;
 }
 

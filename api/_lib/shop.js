@@ -66,4 +66,7 @@ function isRentable(p) {
     && Number.isInteger(units) && units > 0;
 }
 
-module.exports = { isBuyable, isRentable, rupeesToPaise, paiseToRupees, formatPaise };
+/** On the Rental page: the owner has given it a rent and at least one unit. Without isRentable, customers ask instead of booking. */
+const isOfferedForRent = (p) => Boolean(p) && p.is_visible === true && num(p.rent_per_day) > 0 && num(p.rental_units) > 0;
+
+module.exports = { isBuyable, isRentable, isOfferedForRent, rupeesToPaise, paiseToRupees, formatPaise };

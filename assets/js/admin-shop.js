@@ -82,6 +82,17 @@
         ${row('Condition at handover', r.handover_condition)}${row('Condition at return', r.return_condition)}${row('Returned on', r.returned_on ? dayOnly(r.returned_on) : '')}
         ${r.status === 'returned' ? `${row('Late fee', rs(r.late_fee_paise))}${row('Damage', rs(r.damage_paise))}${row('Deposit to give back', rs(r.depositToReturnPaise))}${r.extraDuePaise ? row('Extra owed by customer', rs(r.extraDuePaise)) : ''}` : ''}</tbody></table>`;
     },
+    equipmentRows(products) {
+      if (!products.length) return empty('No rental equipment yet');
+      const state = (p) => (p.is_visible === false ? badge('Product hidden', 'badge-ghost') : p.rental_enabled && !p.rental_missing.length ? badge('Online booking', 'badge-emerald') : badge('Ask to rent', 'badge-amber'));
+      return `<div class="table-card"><table class="table stack shop-table"><thead><tr><th>Equipment</th><th class="num">Rent per day</th><th class="num">Deposit</th><th class="num">Units</th><th>On the website</th><th></th></tr></thead><tbody>${products.map((p) => `
+        <tr data-id="${h(p.id)}"><td class="title-cell">${h(p.title)}<small>${h(p.category || '')}</small></td>
+        <td class="num" data-label="Rent per day">${p.rent_per_day ? h(rupees(p.rent_per_day)) : '<span class="muted">none</span>'}</td>
+        <td class="num" data-label="Deposit">${p.rental_deposit === null ? '<span class="muted">not set</span>' : h(rupees(p.rental_deposit))}</td>
+        <td class="num" data-label="Units">${h(p.rental_units ?? 0)}</td>
+        <td data-label="On the website">${state(p)}${p.rental_missing.length ? `<small class="muted">Booking needs ${h(p.rental_missing.map((m) => m.text).join(', '))}</small>` : p.rental_enabled ? '' : '<small class="muted">Ready. Switch booking on in Edit.</small>'}</td>
+        <td class="actions"><button class="btn btn-sm" data-edit>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
+    },
     auditRows(rows) {
       if (!rows.length) return '<p class="muted">No changes recorded yet.</p>';
       return `<table class="table"><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>${rows.map((a) => `<tr><td class="small">${h(day(a.created_at))}</td><td class="small">${h(a.actor)}</td><td class="small">${h(String(a.action).replace(/_/g, ' '))}${a.target_id ? ` · ${h(a.target_id)}` : ''}</td></tr>`).join('')}</tbody></table>`;
@@ -268,10 +279,29 @@
 
   /* Rentals */
   views.rentals = async (el, [tab = 'list']) => {
-    setHeader('Rentals');
-    el.innerHTML = `${tabs([['list', 'Requests'], ['calendar', 'Calendar']], tab)}<div data-body>${skeletonRows(4)}</div>`;
+    setHeader('Rentals', tab === 'equipment' ? '<button class="btn btn-primary" data-add>Add equipment</button>' : '');
+    el.innerHTML = `${tabs([['list', 'Requests'], ['equipment', 'Equipment'], ['calendar', 'Calendar']], tab)}<div data-body>${skeletonRows(4)}</div>`;
     $$('[data-tab]', el).forEach((b) => { b.onclick = () => { location.hash = `rentals/${b.dataset.tab}`; }; });
     const body = $('[data-body]', el);
+    if (tab === 'equipment') {
+      let all = [];
+      const load = async () => {
+        all = (await api('GET', 'shop-products')).data.products;
+        body.innerHTML = `<p class="page-lead">Everything here is on the Rental page of the website. "Online booking" items show the rent and take requests. "Ask to rent" items show no price, and customers send an enquiry.</p>${R.equipmentRows(all.filter((p) => Number(p.rent_per_day) > 0 && p.rental_units > 0 || p.rental_enabled))}`;
+      };
+      await load();
+      body.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-id]');
+        if (tr && e.target.closest('[data-edit]')) equipmentDialog(all.find((p) => p.id === tr.dataset.id), load);
+      });
+      $('[data-add]').onclick = () => {
+        const rest = all.filter((p) => !(Number(p.rent_per_day) > 0 && p.rental_units > 0));
+        const m = modal({ title: 'Add rental equipment', body: `<div class="field"><label for="a-p">Product</label><select class="select" id="a-p" data-pick>${rest.map((p) => `<option value="${h(p.id)}">${h(p.title)}</option>`).join('')}</select><span class="hint">Not in the list? Add it under Products first.</span></div>`,
+          foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Next</button>' });
+        $('[data-ok]', m.el).onclick = () => { const p = rest.find((x) => x.id === val(m.el, '[data-pick]')); m.close(true); if (p) equipmentDialog(p, load); };
+      };
+      return;
+    }
     if (tab === 'calendar') {
       const c = (await api('GET', 'shop-rentals?view=calendar&days=31')).data;
       body.innerHTML = c.products.length ? c.products.map((p) => `<section class="card" style="margin-bottom:14px"><div class="card-head"><h3>${h(p.title)}</h3><span class="muted small">${h(p.units)} ${p.units === 1 ? 'unit' : 'units'} in the fleet</span></div><div class="card-body" style="overflow-x:auto"><table class="table"><thead><tr>${p.days.map((d) => `<th class="num">${h(d.day.slice(8))}</th>`).join('')}</tr></thead><tbody><tr>${p.days.map((d) => `<td class="num" title="${h(d.day)}: ${h(d.out)} out, ${h(d.booked)} booked">${d.out || d.booked ? `${d.out ? `<strong>${h(d.out)}</strong>` : ''}${d.booked ? `<span class="muted">+${h(d.booked)}</span>` : ''}` : '·'}</td>`).join('')}</tr></tbody></table><p class="muted small">From ${h(dayOnly(c.from))}. Bold = units out with customers, grey = confirmed and waiting.</p></div></section>`).join('') : empty('No rental equipment yet');
@@ -293,6 +323,23 @@
       const tr = e.target.closest('tr[data-id]'); if (tr) rentalDialog(tr.dataset.id, load);
     });
   };
+
+  function equipmentDialog(p, done) {
+    const listed = Number(p.rent_per_day) > 0 && p.rental_units > 0;
+    const m = modal({ title: p.title, body: `
+      <div class="field"><label for="e-r">Rent per day (Rs)</label><input class="input" id="e-r" data-rent type="number" min="0" step="0.01" inputmode="decimal" value="${h(p.rent_per_day ?? '')}"></div>
+      <div class="field"><label for="e-d">Refundable deposit (Rs)</label><input class="input" id="e-d" data-dep type="number" min="0" step="0.01" inputmode="decimal" value="${h(p.rental_deposit ?? '')}"><span class="hint">For one unit. Type 0 if you take no deposit.</span></div>
+      <div class="field"><label for="e-u">Units you rent out</label><input class="input" id="e-u" data-units type="number" min="0" step="1" inputmode="numeric" value="${h(p.rental_units ?? '')}"><span class="hint">Kept apart from the stock you sell.</span></div>
+      <label class="switch switch-row"><input type="checkbox" data-on ${p.rental_enabled ? 'checked' : ''}><span><strong>Online booking</strong><small>On: customers see the rent and can send dates. Off: they see "Ask to rent" and no price.</small></span></label>`,
+    foot: `${listed ? '<button class="btn" data-stop>Stop renting</button>' : '<button class="btn" data-close>Cancel</button>'}<button class="btn btn-primary" data-ok>Save</button>` });
+    const save = (btn, fields, msg) => run(btn, async () => { await api('PUT', 'products', { id: p.id, ...fields }); m.close(true); toast(msg); }, done);
+    $('[data-ok]', m.el).onclick = (e) => save(e.currentTarget, { rent_per_day: val(m.el, '[data-rent]'), rental_deposit: val(m.el, '[data-dep]'), rental_units: val(m.el, '[data-units]'), rental_enabled: $('[data-on]', m.el).checked }, 'Rental equipment saved');
+    const stop = $('[data-stop]', m.el);
+    if (stop) stop.onclick = async (e) => {
+      const btn = e.currentTarget;
+      if (await confirmBox('Stop renting this?', 'It leaves the Rental page. Bookings you already have stay, and the product itself is not deleted.', { ok: 'Stop renting', danger: true })) save(btn, { rental_enabled: false, rental_units: 0 }, 'Taken off the Rental page');
+    };
+  }
 
   async function rentalDialog(id, done) {
     const d = (await api('GET', `shop-rentals?id=${encodeURIComponent(id)}`)).data;
@@ -325,7 +372,7 @@
     const s = res.data;
     const f = (k, label, v, hint = '', type = 'text', extra = '') => `<div class="field"><label for="s-${k}">${h(label)}</label><input class="input" id="s-${k}" data-k="${k}" type="${type}" value="${h(v)}" ${extra}>${hint ? `<span class="hint">${h(hint)}</span>` : ''}</div>`;
     el.innerHTML = `<section class="card"><div class="card-body">
-      <label class="switch switch-row"><input type="checkbox" data-k="shop_open" ${s.shop_open ? 'checked' : ''}><span><strong>Shop is open</strong><small>When off, nobody can place an order or a rental request.</small></span></label>
+      <label class="switch switch-row"><input type="checkbox" data-k="shop_open" ${s.shop_open ? 'checked' : ''}><span><strong>Shop is open</strong><small>When off, nobody can place an order. Rentals have their own switch on each item, under Rentals.</small></span></label>
       <div class="grid-2">${f('shop_delivery_charge', 'Delivery charge (Rs)', s.shop_delivery_charge, '0 means free delivery.', 'number', 'min="0" step="0.01"')}${f('shop_free_delivery_above', 'Free delivery above (Rs)', s.shop_free_delivery_above, '0 means no threshold.', 'number', 'min="0" step="0.01"')}</div>
       <div class="field"><label for="s-pins">PIN codes we deliver to</label><textarea class="textarea" id="s-pins" data-k="shop_pincodes" rows="3">${h((s.shop_pincodes || []).join(', '))}</textarea><span class="hint">6-digit PIN codes separated by commas or spaces. Leave empty to deliver to all of Jammu and Kashmir.</span></div>
       ${f('shop_default_gst', 'Usual GST rate %', s.shop_default_gst, 'Your prices already include GST. Saving copies this rate into every product that has none. To use another rate for one product, edit it in Shop prices.', 'text', 'inputmode="decimal" maxlength="5"')}

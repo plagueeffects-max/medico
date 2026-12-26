@@ -31,7 +31,7 @@ const via = (handler, params = {}) => (req, res) => {
 
 // Pages (rendered so site-copy edits and article/product content are in the HTML)
 app.get(['/', '/index.html'], via(render, { page: 'index' }));
-for (const p of ['about', 'shop', 'blog', 'terms']) app.get(`/${p}.html`, via(render, { page: p }));
+for (const p of ['about', 'shop', 'rental', 'blog', 'terms']) app.get(`/${p}.html`, via(render, { page: p }));
 app.get('/privacy-policy.html', via(render, { page: 'privacy' }));
 app.get('/blog-post.html', via(render, { page: 'post' }));
 app.get('/product.html', via(render, { page: 'product' }));

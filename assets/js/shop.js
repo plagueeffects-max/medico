@@ -81,6 +81,7 @@
   /* ---------- Mobile filter sheet ---------- */
   const setSheet = (open) => {
     filters.classList.toggle('is-open', open);
+    document.documentElement.classList.toggle('sheet-open', open);
     filtersToggle.setAttribute('aria-expanded', String(open));
   };
   filtersToggle.addEventListener('click', () => setSheet(true));

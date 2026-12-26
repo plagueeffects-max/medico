@@ -71,6 +71,11 @@
     line.hidden = false;
     line.textContent = `To rent: ${money(p.rentPerDay)} a day, plus a refundable deposit of ${money(p.rentalDeposit)}.`;
   }
+  if (p.rentalOffered && !p.rentable && cart) {
+    const line = $('pd-rent-line');
+    line.hidden = false;
+    line.append('Also available to rent. ', cart.h('button', { type: 'button', class: 'link-btn', 'data-open-enquiry': '', 'data-mode': 'rental', 'data-product': p.title }, 'Ask about renting'));
+  }
   // The quote and WhatsApp buttons stay; the quote steps back to outline when another action leads.
   if (p.buyable || p.rentable) $('pd-quote').classList.replace('btn-dark', 'btn-outline');
   $('pd-quote').dataset.product = p.title;

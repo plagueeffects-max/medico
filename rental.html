@@ -4,10 +4,21 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Request a rental | Medico Scientific Service Centre</title>
-  <meta name="description" content="Request to rent medical equipment from Medico.">
-  <meta name="robots" content="noindex, nofollow">
-  <meta name="referrer" content="no-referrer">
+  <title>Rent medical equipment in Srinagar | Medico Scientific Service Centre</title>
+  <meta name="description" content="Rent oxygen concentrators, CPAP and BiPAP machines, wheelchairs and patient monitors by the day in Srinagar, Kashmir. Ask online and we confirm by phone.">
+  <link rel="canonical" href="https://medico-inky.vercel.app/rental.html">
+  <meta property="og:title" content="Rent medical equipment in Srinagar | Medico">
+  <meta property="og:description" content="Oxygen concentrators, CPAP and BiPAP machines, wheelchairs and patient monitors to rent by the day.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://medico-inky.vercel.app/rental.html">
+  <meta property="og:image" content="https://medico-inky.vercel.app/images/og/shop.jpg?v=2">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Medico equipment catalogue">
+  <meta property="og:locale" content="en_IN">
+  <meta property="og:site_name" content="Medico Scientific Service Centre">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="theme-color" content="#ffffff">
   <meta name="format-detection" content="telephone=no">
 
@@ -19,17 +30,17 @@
   <link rel="manifest" href="/favicon/site.webmanifest">
   <link rel="preload" href="/assets/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/inter-800.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css?v=13">
+  <link rel="stylesheet" href="/assets/css/site.css?v=14">
   <script>document.documentElement.classList.add('js');</script>
   <script src="/assets/vendor/gsap.min.js" defer></script>
   <script src="/assets/vendor/ScrollTrigger.min.js" defer></script>
   <script src="/assets/vendor/SplitText.min.js" defer></script>
-  <script src="/assets/js/site.js?v=11" defer></script>
+  <script src="/assets/js/site.js?v=12" defer></script>
   <!-- /@head -->
-  <link rel="stylesheet" href="/assets/css/shop.css?v=7">
+  <link rel="stylesheet" href="/assets/css/shop.css?v=8">
 </head>
 
-<body data-page="shop">
+<body data-page="rental">
   <a href="#main" class="skip-link">Skip to content</a>
 
   <!-- @header -->
@@ -72,6 +83,7 @@
             </div>
           </div>
         </div>
+        <a class="nav-link" href="/rental.html" data-nav="rental">Rental</a>
         <a class="nav-link" href="/#services" data-nav="services">Services</a>
         <a class="nav-link" href="/about.html" data-nav="about">About</a>
         <a class="nav-link" href="/blog.html" data-nav="blog">Blog</a>
@@ -131,17 +143,31 @@
         <nav class="breadcrumb" aria-label="Breadcrumb">
         <ol>
           <li><a href="/"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-home"/></svg>Home</a></li>
-          <li><a href="/shop.html">Products</a></li>
-          <li><span aria-current="page">Request a rental</span></li>
+          <li id="rent-crumb" hidden><a href="/rental.html">Rental</a></li>
+          <li><span aria-current="page" id="rent-crumb-here">Rental</span></li>
         </ol>
       </nav>
-        <h1 class="h2 page-title" id="rent-title" tabindex="-1">Request a rental</h1>
+        <script>if (new URLSearchParams(location.search).get('product')) document.documentElement.classList.add('rent-one');</script>
+
+        <div class="rent-browse" id="rent-browse">
+          <h1 class="h2 page-title" data-copy="rental.title">Rent medical equipment</h1>
+          <p class="rent-lead" data-copy="rental.lead">For recovery at home, a short stay or a machine under repair. Rent by the day and send it back when you are done.</p>
+          <ol class="rent-steps">
+            <li><strong>Choose the equipment</strong>Send the dates you need it for. You pay nothing online.</li>
+            <li><strong>We call you</strong>We confirm that it is available, the rent, the deposit and how to pay.</li>
+            <li><strong>Send it back</strong>The deposit is returned when the equipment comes back in good order.</li>
+          </ol>
+          <div class="item-grid" id="rent-grid"></div>
+          <p class="rent-other">Need something that is not listed? <button type="button" class="link-btn" data-open-enquiry data-mode="rental">Ask us about renting it</button></p>
+        </div>
+
+        <h1 class="h2 page-title" id="rent-title" tabindex="-1" hidden>Request a rental</h1>
 
         <div class="empty-block" id="rent-missing" hidden>
-          <h2 id="rent-missing-title">Choose something to rent</h2>
+          <h2 id="rent-missing-title"></h2>
           <p id="rent-missing-text"></p>
-          <ul class="rent-list" id="rent-list" hidden></ul>
-          <a class="btn btn-dark" href="/shop.html">Browse products<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-arrow"/></svg></a>
+          <button type="button" class="btn btn-dark" id="rent-ask" data-open-enquiry data-mode="rental">Ask to rent</button>
+          <a class="link-btn" href="/rental.html">See all rental equipment</a>
         </div>
 
         <form class="co-layout" id="rent-form" novalidate hidden>
@@ -192,6 +218,7 @@
           <aside class="co-side" aria-labelledby="rent-sum-title">
             <section class="summary">
               <h2 id="rent-sum-title">Your request</h2>
+              <img class="rent-photo" id="rent-photo" alt="" hidden>
               <p class="rent-product" id="rent-product"></p>
               <dl class="sum-rows">
                 <div><dt id="rent-rate-label">Rent</dt><dd id="rent-rent"></dd></div>
@@ -218,7 +245,7 @@
           <h2 id="rent-done-title" tabindex="-1">Request received</h2>
           <p id="rent-done-text"></p>
           <dl class="detail-rows" id="rent-done-rows"></dl>
-          <a class="btn btn-outline" href="/shop.html">Back to products</a>
+          <a class="btn btn-outline" href="/rental.html">Back to rental equipment</a>
         </div>
       </div>
     </section>
@@ -244,6 +271,7 @@
         <ul>
           <li><a href="/">Home</a></li>
           <li><a href="/shop.html">Products</a></li>
+          <li><a href="/rental.html">Rental</a></li>
           <li><a href="/#services">Services</a></li>
           <li><a href="/about.html">About us</a></li>
           <li><a href="/blog.html">Blog</a></li>
@@ -372,6 +400,6 @@
   <!-- /@dialog -->
 
   <script src="/assets/js/products-data.js?v=4" defer></script>
-  <script src="/assets/js/rental.js?v=2" defer></script>
+  <script src="/assets/js/rental.js?v=3" defer></script>
 </body>
 </html>

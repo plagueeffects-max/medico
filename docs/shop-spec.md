@@ -70,7 +70,7 @@ Rental status: `requested`, `confirmed`, `out`, `returned`, `cancelled`.
 6. The webhook signature is checked against the raw body with a constant-time comparison.
 7. An expired reservation returns its stock exactly once. A payment that arrives after expiry takes the stock again if available, otherwise the order becomes `refund_due` and staff are alerted.
 8. Orders over Rs 5,00,000 go to "Get a quote", because Razorpay's default payment limit is Rs 5,00,000.
-9. Rental dates are checked per day: overlapping `confirmed` and `out` bookings may not exceed `rental_units`.
+9. Rental requests take no payment, so they do not depend on `shop_open`; each item has its own `rental_enabled` switch. Rental dates are checked per day: overlapping `confirmed` and `out` bookings may not exceed `rental_units`.
 10. No live Razorpay key can be used while `RAZORPAY_MODE` is not `live`.
 
 ## Public API (`api/shop.js`, routed from `/api/shop/<name>`)

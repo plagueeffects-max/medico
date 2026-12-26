@@ -12,6 +12,7 @@ const PAGES = {
   index: { file: 'index.html', label: 'Home' },
   about: { file: 'about.html', label: 'About' },
   shop: { file: 'shop.html', label: 'Products' },
+  rental: { file: 'rental.html', label: 'Rental' },
   blog: { file: 'blog.html', label: 'Blog' },
   post: { file: 'blog-post.html', label: 'Article page' },
   product: { file: 'product.html', label: 'Product page' },

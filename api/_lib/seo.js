@@ -6,10 +6,11 @@ const { siteUrl } = require('./http');
 const { plainText } = require('./text');
 
 // Move this when the static page templates really change
-const STATIC_LASTMOD = '2026-11-05';
+const STATIC_LASTMOD = '2026-12-26';
 const STATIC_PAGES = [
   ['/', 'weekly', '1.0'],
   ['/shop.html', 'weekly', '0.9'],
+  ['/rental.html', 'weekly', '0.8'],
   ['/about.html', 'monthly', '0.8'],
   ['/blog.html', 'weekly', '0.8'],
   ['/privacy-policy.html', 'yearly', '0.3'],
@@ -67,6 +68,7 @@ async function llmsTxt() {
     '',
     `- [Home](${base}/): company overview, product categories, testimonials, contact`,
     `- [Products](${base}/shop.html): equipment catalogue${cats.length ? ` (${cats.join(', ')})` : ''}`,
+    `- [Rental](${base}/rental.html): medical equipment to rent by the day, confirmed by phone`,
     `- [About](${base}/about.html): history, founder, brand partnerships, address`,
     `- [Insights](${base}/blog.html): equipment guidance and healthcare updates for Jammu & Kashmir`,
     '',

@@ -49,7 +49,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setMenu(
 
 /* ---------- Active page in the shared nav ---------- */
 const page = document.body.dataset.page;
-const navFor = { home: 'home', shop: 'shop', product: 'shop', about: 'about', blog: 'blog', post: 'blog' }[page];
+const navFor = { home: 'home', shop: 'shop', product: 'shop', rental: 'rental', about: 'about', blog: 'blog', post: 'blog' }[page];
 if (navFor) document.querySelector(`.nav-link[data-nav="${navFor}"]`)?.setAttribute('aria-current', 'page');
 // On the homepage, Services lights up while its section is on screen
 if (page === 'home' && 'IntersectionObserver' in window) {
@@ -282,6 +282,7 @@ if (sortSelect) initCustomSelect(sortSelect);
 const MODES = {
   quote: { eyebrow: 'Free consultation', title: 'Request a quote', sub: 'Tell us what you need. A specialist calls you back, usually the same day.' },
   callback: { eyebrow: 'Callback', title: 'Request a callback', sub: 'Leave your number and a good time to call. We will ring you back.' },
+  rental: { eyebrow: 'Rental', title: 'Ask to rent', sub: 'Tell us the dates you need. We call you back with the rent, the deposit and whether it is available.' },
   contact: { eyebrow: 'Contact us', title: 'How can we help?', sub: 'Equipment, pricing, service or a repair. Send a note and the right person replies.' },
 };
 let mode = 'quote';
@@ -302,7 +303,7 @@ document.addEventListener('click', (e) => {
   document.getElementById('enquiry-sub').textContent = copy.sub;
   showStep('form');
   const product = btn.dataset.product;
-  if (product && form) form.elements.message.value = `Interested in: ${product}`;
+  if (product && form) form.elements.message.value = mode === 'rental' ? `I would like to rent: ${product}` : `Interested in: ${product}`;
   dialog.showModal();
   // Start on the title so no control flashes a focus ring and phones do not pop the keyboard
   document.getElementById('enquiry-title').focus({ preventScroll: true });

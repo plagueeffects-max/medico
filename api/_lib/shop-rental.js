@@ -2,7 +2,6 @@
 // against confirmed and out bookings, both when asked and again at confirm time (spec rule 9).
 const { query, transaction } = require('./db');
 const { isRentable, rupeesToPaise } = require('./shop');
-const { getSettings } = require('./settings');
 const { str } = require('./text');
 const { normalisePhone, readConsent, validEmail, validName } = require('./shop-validate');
 
@@ -53,9 +52,6 @@ async function createRental(body, ipHash) {
   if (!phone) throw fail(400, 'bad_buyer', 'Please enter a valid 10-digit Indian mobile number.');
   if (email && !validEmail(email)) throw fail(400, 'bad_buyer', 'Please enter a full email address, such as name@gmail.com, or leave it empty.');
   if (!readConsent(body.consent).data) throw fail(400, 'consent_required', 'Please tick the box to agree to how we use your details.');
-
-  const settings = await getSettings();
-  if (settings.shop_open !== true) throw fail(503, 'shop_closed', 'Bookings are closed right now. Please call us or send an enquiry.');
 
   const [p] = await query(
     `SELECT id, rent_per_day, rental_deposit, rental_units, rental_enabled, is_visible FROM medico_products WHERE id = $1`,

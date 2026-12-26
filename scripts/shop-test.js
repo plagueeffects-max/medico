@@ -132,6 +132,16 @@ const ready = {
     assert.strictEqual(isBuyable({ ...ready, price: null, price_max: 2000 }), false);
   });
 
+  await test('a rental without online booking shows the offer, never its rate', () => {
+    const { productOut } = require('../api/_lib/content');
+    const r = { id: 'x', title: 'X', is_visible: true, rental_enabled: false, rent_per_day: '200.00', rental_deposit: null, rental_units: 2 };
+    const out = productOut(r);
+    assert.strictEqual(out.rentalOffered, true);
+    assert.strictEqual(out.rentable, false);
+    assert.ok(!/200/.test(JSON.stringify(out)));
+    assert.strictEqual(productOut({ ...r, rental_units: 0 }).rentalOffered, undefined);
+  });
+
   await test('isRentable needs rent, deposit and a unit', () => {
     const r = { is_visible: true, rental_enabled: true, rent_per_day: 200, rental_deposit: 5000, rental_units: 2 };
     assert.strictEqual(isRentable(r), true);

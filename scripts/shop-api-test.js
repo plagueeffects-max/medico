@@ -777,6 +777,9 @@ async function http(method, url, raw, headers = {}) {
     await rejectsWith(rental.createRental(rentBody(1, 200), nextIp()), 'bad_dates');
     await rejectsWith(rental.createRental(rentBody(1, 2, 3), nextIp()), 'no_availability');
     await rejectsWith(rental.createRental(rentBody(1, 2, 1, { productId: 'q-ok' }), nextIp()), 'not_rentable');
+    // Rentals take no payment, so a closed shop does not stop a request: it gets as far as the item check
+    await saveSettings({ shop_open: false });
+    try { await rejectsWith(rental.createRental(rentBody(1, 2, 3), nextIp()), 'no_availability'); } finally { await saveSettings({ shop_open: true }); }
     await rejectsWith(rental.createRental(rentBody(1, 2, 1, { consent: false }), nextIp()), 'consent_required');
     await rejectsWith(rental.createRental({ ...rentBody(1, 2), from: '2026-02-30' }, nextIp()), 'bad_dates');
   });

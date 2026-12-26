@@ -79,7 +79,7 @@
       "dest": "/api/render?page=index"
     },
     {
-      "src": "/(about|shop|blog|terms)\\.html",
+      "src": "/(about|shop|rental|blog|terms)\\.html",
       "dest": "/api/render?page=$1"
     },
     {

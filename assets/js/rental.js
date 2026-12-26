@@ -29,28 +29,51 @@
       const id = new URLSearchParams(location.search).get('product') || '';
       let all = [];
       try { all = await ProductsDB.load(); } catch { /* handled below */ }
-      const rentable = all.filter((p) => p.rentable && p.rentPerDay > 0);
-      const missing = $('rent-missing');
       const found = all.find((p) => p.id === id);
-      if (found && found.rentable && found.rentPerDay > 0) { $('rent-title').textContent = `Rent: ${found.title}`; return found; }
-      missing.hidden = false;
+      if (!id) { list(all.filter((p) => p.rentalOffered || p.rentable)); return null; }
+      $('rent-title').hidden = false;
+      $('rent-crumb').hidden = false;
+      $('rent-crumb-here').textContent = found ? found.title : 'Request a rental';
+      if (found) $('rent-title').textContent = `Rent: ${found.title}`;
+      if (found && found.rentable && found.rentPerDay > 0) return found;
+      $('rent-missing').hidden = false;
       if (ProductsDB.failed) {
         $('rent-missing-title').textContent = 'The rental items did not load';
         $('rent-missing-text').textContent = 'Check your connection and reload the page, or call us and we will help you directly.';
-      } else if (id && found) {
-        $('rent-missing-title').textContent = 'This item cannot be rented online';
-        $('rent-missing-text').textContent = 'Ask us and we will tell you whether we can arrange it.';
-      } else if (rentable.length) {
-        $('rent-missing-title').textContent = 'Choose something to rent';
-        $('rent-missing-text').textContent = 'These items can be requested online.';
-        const list = $('rent-list');
-        list.hidden = false;
-        rentable.forEach((p) => list.append(h('li', {}, h('a', { href: `/rental.html?product=${encodeURIComponent(p.id)}` }, p.title), h('span', {}, `${money(Math.round(p.rentPerDay * 100))} a day`))));
+      } else if (found) {
+        $('rent-missing-title').textContent = 'Ask us about this one';
+        $('rent-missing-text').textContent = 'It cannot be booked online yet. Send your dates and we will call you with the rent and the deposit.';
+        $('rent-ask').dataset.product = found.title;
       } else {
-        $('rent-missing-title').textContent = 'Nothing is open for rental online right now';
-        $('rent-missing-text').textContent = 'Call us or send an enquiry and we will tell you what we can arrange.';
+        $('rent-missing-title').textContent = 'We could not find this item';
+        $('rent-missing-text').textContent = 'It may have been removed. Tell us what you need and we will see what we can arrange.';
       }
       return null;
+    }
+
+    /** Everything offered for rent. Items without online booking open the enquiry form instead. */
+    function list(items) {
+      const grid = $('rent-grid');
+      if (!items.length) {
+        grid.replaceWith(h('div', { class: 'empty-block' },
+          h('h2', {}, ProductsDB.failed ? 'The rental items did not load' : 'No equipment is listed for rent right now'),
+          h('p', {}, ProductsDB.failed ? 'Check your connection and reload the page, or call us.' : 'Call us or send an enquiry and we will tell you what we can arrange.')));
+        return;
+      }
+      grid.append(...items.map((p) => {
+        const href = p.rentable ? `/rental.html?product=${encodeURIComponent(p.id)}` : ProductsDB.url(p);
+        return h('article', { class: 'item-card' },
+          h('a', { class: 'item-media', href, tabindex: -1, 'aria-hidden': 'true' }, h('img', { src: p.mainImage, alt: '', loading: 'lazy' })),
+          h('div', { class: 'item-body' },
+            p.brand ? h('p', { class: 'item-meta' }, h('span', {}, p.brand)) : null,
+            h('h2', { class: 'rent-name' }, h('a', { href }, p.title)),
+            h('p', {}, p.description),
+            h('div', { class: 'item-foot' },
+              p.rentable ? h('span', { class: 'rent-rate' }, h('strong', {}, money(Math.round(p.rentPerDay * 100))), ' a day') : null,
+              p.rentable
+                ? h('a', { class: 'btn btn-dark btn-sm card-act', href, 'aria-label': `Request rental of ${p.title}` }, 'Request rental')
+                : h('button', { type: 'button', class: 'btn btn-outline btn-sm card-act', 'data-open-enquiry': '', 'data-mode': 'rental', 'data-product': p.title, 'aria-label': `Ask to rent ${p.title}` }, 'Ask to rent'))));
+      }));
     }
 
     /* ---------- Totals ---------- */
@@ -197,6 +220,7 @@
       if (!product) return;
       form.hidden = false;
       $('rent-product').textContent = product.title;
+      if (product.mainImage) { $('rent-photo').src = product.mainImage; $('rent-photo').hidden = false; }
       $('r-from').min = today;
       $('r-to').min = today;
       for (let n = 1; n <= MAX_QTY; n += 1) $('r-qty').append(h('option', { value: n }, `${n} ${n === 1 ? 'unit' : 'units'}`));

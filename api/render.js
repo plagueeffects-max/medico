@@ -222,7 +222,7 @@ module.exports = async (req, res) => {
       const cards = [...ed.$$('a.insight')].filter((el) => !el.classList.contains('insight-more'));
       if (latest.length === 2) latest.forEach((p, i) => cards[i] && ed.outer(cards[i], insightCard(p)));
     }
-    if (page === 'shop' || (page === 'product' && q.slug)) {
+    if (page === 'shop' || page === 'rental' || (page === 'product' && q.slug)) {
       const rows = await withTimeout(getProductRows(), 2500).catch(() => null);
       if (rows && rows.length) ed.appendTo('body', inlineData('ssr-products', { products: rows.map(productOut) }));
     }
