@@ -595,6 +595,22 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     await rejected(call('POST', 'shop-export', {}), 405);
   });
 
+  await test('usual GST rate fills only products without one, and new products', async () => {
+    await prod('gst-blank', { gst: null }); await prod('gst-own', { gst: 12 });
+    await okData(call('PUT', 'shop-settings', { shop_default_gst: '' }));
+    assert.strictEqual((await row('gst-blank')).gst_rate, null);
+    await rejected(call('PUT', 'shop-settings', { shop_default_gst: 'abc' }), 400);
+    await rejected(call('PUT', 'shop-settings', { shop_default_gst: '55' }), 400);
+    const s = await okData(call('PUT', 'shop-settings', { shop_default_gst: '5' }));
+    assert.strictEqual(s.shop_default_gst, '5');
+    assert.strictEqual(Number((await row('gst-blank')).gst_rate), 5);
+    assert.strictEqual(Number((await row('gst-own')).gst_rate), 12);
+    assert.strictEqual((await auditRows('gst_fill')).length, 1);
+    const made = await okData(call('POST', 'products', { title: 'GST new product' }));
+    assert.strictEqual(Number((await row(made.id)).gst_rate), 5);
+    await okData(call('PUT', 'shop-settings', { shop_default_gst: '' }));
+  });
+
   await test('existing public shop API still works against the admin-edited data', async () => {
     assert.strictEqual(typeof shopApi, 'function');
   });

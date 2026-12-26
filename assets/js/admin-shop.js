@@ -328,6 +328,7 @@
       <label class="switch switch-row"><input type="checkbox" data-k="shop_open" ${s.shop_open ? 'checked' : ''}><span><strong>Shop is open</strong><small>When off, nobody can place an order or a rental request.</small></span></label>
       <div class="grid-2">${f('shop_delivery_charge', 'Delivery charge (Rs)', s.shop_delivery_charge, '0 means free delivery.', 'number', 'min="0" step="0.01"')}${f('shop_free_delivery_above', 'Free delivery above (Rs)', s.shop_free_delivery_above, '0 means no threshold.', 'number', 'min="0" step="0.01"')}</div>
       <div class="field"><label for="s-pins">PIN codes we deliver to</label><textarea class="textarea" id="s-pins" data-k="shop_pincodes" rows="3">${h((s.shop_pincodes || []).join(', '))}</textarea><span class="hint">6-digit PIN codes separated by commas or spaces. Leave empty to deliver to all of Jammu and Kashmir.</span></div>
+      ${f('shop_default_gst', 'Usual GST rate %', s.shop_default_gst, 'Your prices already include GST. Saving copies this rate into every product that has none. To use another rate for one product, edit it in Shop prices.', 'text', 'inputmode="decimal" maxlength="5"')}
       ${f('shop_grievance_officer', 'Grievance officer (name and contact)', s.shop_grievance_officer)}${f('shop_device_reg_no', 'Medical device registration number', s.shop_device_reg_no)}
       <button class="btn btn-primary" data-save>Save settings</button></div></section>
       <h2 class="label" style="margin-top:24px">Recent changes</h2><div data-audit>${R.auditRows(res.audit || [])}</div>`;

@@ -297,6 +297,8 @@ async function products(req, res, q, user) {
   const cast = (c) => (['gallery_images', 'features', 'specifications'].includes(c) ? '::jsonb' : '');
   if (req.method === 'POST') {
     if (!f.title) return fail(res, 'Please give the product a name.');
+    const usualGst = (await getSettings()).shop_default_gst;
+    if ((f.gst_rate === undefined || f.gst_rate === null) && usualGst !== '') f.gst_rate = Number(usualGst);
     shop.checkSwitches(null, { ...f, stock_qty: null });
     const cols = Object.keys(f);
     const id = slugify(str(b.id, 100) || f.title, 60) || `product-${Date.now().toString(36)}`;

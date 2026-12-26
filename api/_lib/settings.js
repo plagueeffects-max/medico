@@ -40,6 +40,7 @@ const SETTINGS_DEFAULTS = {
   shop_pincodes: [], // serviceable PIN codes; empty = no PIN restriction
   shop_grievance_officer: '',
   shop_device_reg_no: '',
+  shop_default_gst: '', // percent as text; '' = not set. Copied into products that have no GST rate of their own
 };
 
 async function getSettings() {

@@ -615,7 +615,7 @@ async function changeRental(body, actor) {
 
 // ---------------------------------------------------------------- shop settings
 
-const SHOP_KEYS = ['shop_open', 'shop_delivery_charge', 'shop_free_delivery_above', 'shop_pincodes', 'shop_grievance_officer', 'shop_device_reg_no'];
+const SHOP_KEYS = ['shop_open', 'shop_delivery_charge', 'shop_free_delivery_above', 'shop_pincodes', 'shop_grievance_officer', 'shop_device_reg_no', 'shop_default_gst'];
 
 function cleanShopSettings(b) {
   const out = {};
@@ -644,8 +644,19 @@ function cleanShopSettings(b) {
   }
   if (has_('shop_grievance_officer')) out.shop_grievance_officer = text(b.shop_grievance_officer, 300);
   if (has_('shop_device_reg_no')) out.shop_device_reg_no = text(b.shop_device_reg_no, 100);
+  if (has_('shop_default_gst')) {
+    const n = numberField(typeof b.shop_default_gst === 'string' ? b.shop_default_gst.trim() : b.shop_default_gst, 'The usual GST rate', { max: 40 });
+    out.shop_default_gst = n === null ? '' : String(n);
+  }
   return out;
 }
+
+/** Copy the usual GST rate into products that have none. A rate set on a product is never changed. */
+const fillBlankGst = (rate, actor) => query(
+  `WITH u AS (UPDATE medico_products SET gst_rate = $1::numeric, updated_at = now() WHERE gst_rate IS NULL RETURNING id)
+   INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
+   SELECT $2, 'gst_fill', 'product', NULL, jsonb_build_object('rate', $1::numeric, 'products', count(*)) FROM u HAVING count(*) > 0`,
+  [rate, str(actor, 200) || 'unknown']);
 
 async function saveShopSettings(b, actor) {
   const patch = cleanShopSettings(b);
@@ -656,6 +667,7 @@ async function saveShopSettings(b, actor) {
     if (JSON.stringify(before[k]) === JSON.stringify(v)) continue;
     changed[k] = k === 'shop_pincodes' ? { count: v.length } : k === 'shop_grievance_officer' || k === 'shop_device_reg_no' ? 'changed' : [before[k], v];
   }
+  if (patch.shop_default_gst) await fillBlankGst(patch.shop_default_gst, actor);
   if (Object.keys(changed).length) await audit(actor, 'settings_edit', 'settings', 'shop', { changed });
   return pickShop(await getSettings());
 }
