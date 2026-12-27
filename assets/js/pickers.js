@@ -10,6 +10,8 @@
   const chevron = (d) => { const t = document.createElement('template'); t.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`; return t.content.firstChild; };
   const changed = (input) => { input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); };
   let uid = 0;
+  // iOS opens its own picker as soon as one of these fields gets the focus during a tap, so there the box around it takes the focus
+  const IOS = CSS.supports('-webkit-touch-callout', 'none');
 
   /* ---------- One popover at a time, next to its field ---------- */
   let open = null;
@@ -55,6 +57,7 @@
       field.replaceWith(host);
       host.append(field);
     }
+    if (IOS) { host.tabIndex = -1; field.focus = (o) => host.focus(o); }
     return host;
   }
   /** A real click lands on the host, because the field itself ignores the pointer. A click passed on by a label only focuses. */
@@ -66,6 +69,13 @@
     if (open && open.host === host) { close(true); return; }
     field.focus({ preventScroll: true });
     start();
+  });
+
+  // A tap on the label would focus the field too: open ours instead. Taps inside the box are already handled above.
+  if (IOS) document.addEventListener('click', (e) => {
+    const label = !e.defaultPrevented && e.target instanceof Element && e.target.closest('label');
+    const host = label && label.control && label.control.dataset.picked && label.control.closest('.pick');
+    if (host) { e.preventDefault(); host.click(); }
   });
 
   /* ---------- Dropdown ---------- */
@@ -278,7 +288,7 @@
       pill.classList.toggle('is-off', !n);
     };
     const cal = calendar({ range: true, min: 'fromToday' in box.dataset ? todayIs() : pair[0].min, max: pair[1].max, start: pair[0].value, end: pair[1].value, onPick(a, b) { text(a, b); putRange(pair, a, b); } });
-    pair.forEach((f) => { f.dataset.picked = '1'; f.tabIndex = -1; f.closest('.field').classList.add('is-behind-calendar'); f.addEventListener('focus', cal.focus); });
+    pair.forEach((f) => { f.dataset.picked = '1'; f.tabIndex = -1; f.closest('.field').classList.add('is-behind-calendar'); f.addEventListener('focus', cal.focus); if (IOS) f.focus = cal.focus; });
     text(pair[0].value, pair[1].value);
     box.append(cal.root, sum);
     box.classList.add('cal-inline');

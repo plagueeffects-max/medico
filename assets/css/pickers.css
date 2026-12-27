@@ -20,7 +20,7 @@
   transition: opacity .14s cubic-bezier(.23, 1, .32, 1), transform .14s cubic-bezier(.23, 1, .32, 1);
 }
 @starting-style { .pick-pop { opacity: 0; transform: scale(.98); } }
-.pick-pop:focus { outline: none; }
+.pick:focus, .pick-pop:focus { outline: none; }
 .pick-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 36px; padding: 7px 10px; border-radius: 8px; line-height: 1.35; cursor: pointer; }
 .pick-option.is-on { background: #f1f2f4; }
 .pick-option svg { flex: none; width: 15px; height: 15px; visibility: hidden; }
