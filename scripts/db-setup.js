@@ -346,6 +346,8 @@ async function schema() {
     handled_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT now()
   )`);
+  // When this person ticked the offers box. Empty means they never agreed, or asked to stop
+  await q(`ALTER TABLE medico_inquiries ADD COLUMN IF NOT EXISTS offers_at TIMESTAMPTZ`);
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_inquiries_ip ON medico_inquiries(ip_hash, created_at DESC)`);
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_inquiries_created ON medico_inquiries(created_at DESC)`);
 

@@ -108,7 +108,7 @@ async function overview(req, res) {
   const lastRun = (await query(`SELECT r.*, p.slug, p.title FROM medico_blog_runs r LEFT JOIN medico_blog_posts p ON p.id = r.post_id ORDER BY r.created_at DESC LIMIT 1`))[0] || null;
   const review = await query(`SELECT id, title, status, created_at, ai_generated FROM medico_blog_posts WHERE status = 'draft' OR (ai_generated AND reviewed_at IS NULL) ORDER BY created_at DESC LIMIT 6`);
   const inquiries = await query(`SELECT id, name, phone, interest, status, created_at FROM medico_inquiries WHERE status <> 'partial' ORDER BY created_at DESC LIMIT 5`);
-  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, ai: aiConfigured() });
+  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, follow: await shop.followUps(), ai: aiConfigured() });
 }
 
 const stats = async (req, res, q) => (req.method === 'GET' ? ok(res, await statsOf(q)) : methodNot(res));
@@ -378,6 +378,27 @@ async function inquiries(req, res, q) {
   return row ? ok(res, row) : fail(res, 'Inquiry not found.', 404);
 }
 
+/* ---------------- people who agreed to offers ----------------
+   One line per mobile, from the enquiry form and the checkout. Unfinished forms never count. */
+async function agreed(req, res, q, user) {
+  if (req.method === 'GET') {
+    return ok(res, await query(`SELECT phone AS id, phone, name, source, agreed_at FROM (
+        SELECT DISTINCT ON (phone) phone, name, source, agreed_at FROM (
+          SELECT phone, name, 'Enquiry form' AS source, offers_at AS agreed_at FROM medico_inquiries WHERE offers_at IS NOT NULL AND status <> 'partial'
+          UNION ALL SELECT buyer_phone, buyer_name, 'Checkout', COALESCE(consent_at, created_at) FROM medico_orders WHERE marketing_consent
+        ) every WHERE phone ~ '^\\+91[6-9]' ORDER BY phone, agreed_at DESC
+      ) one ORDER BY agreed_at DESC LIMIT 5000`));
+  }
+  if (req.method !== 'DELETE') return fail(res, 'Method not allowed.', 405);
+  const phone = str(q.phone, 20);
+  if (!/^\+91\d{10}$/.test(phone)) return fail(res, 'Unknown number.');
+  // They asked to stop: every yes from this number goes, wherever it was given
+  await query(`WITH i AS (UPDATE medico_inquiries SET offers_at = NULL WHERE phone = $1 AND offers_at IS NOT NULL),
+      o AS (UPDATE medico_orders SET marketing_consent = FALSE WHERE buyer_phone = $1 AND marketing_consent)
+    INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) VALUES ($2, 'offers_stop', 'person', $3, '{}'::jsonb)`, [phone, user.sub, `…${phone.slice(-4)}`]);
+  return ok(res);
+}
+
 /* ---------------- media ---------------- */
 const EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/avif': 'avif' };
 async function media(req, res, q) {
@@ -480,7 +501,7 @@ async function shopStock(req, res, q, user) {
 async function shopOrders(req, res, q, user) {
   if (req.method === 'GET') {
     if (q.id) return ok(res, await shop.getOrder(q.id));
-    return ok(res, { ...(await shop.listOrders(q)), needsAction: Number(q.page || 1) > 1 ? [] : await shop.ordersNeedingAction() });
+    return ok(res, { ...(await shop.listOrders(q)), stages: await shop.orderStages(), needsAction: Number(q.page || 1) > 1 ? [] : await shop.ordersNeedingAction() });
   }
   if (req.method === 'POST') return ok(res, await shop.changeOrder(await readBody(req), user.sub));
   return methodNot(res);
@@ -500,7 +521,8 @@ async function shopRentals(req, res, q, user) {
   return methodNot(res);
 }
 async function shopOffers(req, res, q, user) {
-  if (req.method === 'GET') return ok(res, await offers.listOffers());
+  if (req.method === 'GET') return ok(res, q.id ? await offers.offerUses(q.id) : await offers.listOffers());
+  if (req.method === 'PATCH') return ok(res, await offers.switchOffer(await readBody(req), user.sub));
   if (req.method === 'POST' || req.method === 'PUT') return ok(res, await offers.saveOffer({ ...(await readBody(req)), ...(req.method === 'POST' ? { id: null } : {}) }, user.sub));
   if (req.method === 'DELETE') return ok(res, await offers.deleteOffer(q.id, user.sub));
   return methodNot(res);
@@ -512,7 +534,7 @@ async function shopSettings(req, res, q, user) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-offers': shopOffers, 'shop-settings': shopSettings, login, logout, me, overview, stats, posts, preview, writer, covers, products, inquiries, media, settings, copy };
+const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-offers': shopOffers, 'shop-settings': shopSettings, login, logout, me, overview, stats, posts, preview, writer, covers, products, inquiries, agreed, media, settings, copy };
 const PUBLIC = new Set(['login', 'logout']);
 
 /** Same-origin check for state-changing requests (SameSite=Lax plus this blocks CSRF). */

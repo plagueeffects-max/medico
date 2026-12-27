@@ -256,6 +256,7 @@
             <input id="f-name" name="name" type="text" autocomplete="name" maxlength="80" required aria-describedby="f-name-error">
             <span class="field-error" id="f-name-error" role="alert"></span>
           </div>
+          <label class="offer-tick"><input type="checkbox" name="offers" value="yes"><span><strong>Get price drops and offers on WhatsApp</strong><small>Optional. Tell us to stop at any time.</small></span></label>
           <p class="field-hint" id="f-phone-hint">We save your details as you type, so we can call you back even if you do not finish. <a href="/privacy">Privacy</a></p>
         </section>
         <section class="enquiry-pane" data-pane="2" aria-labelledby="enquiry-pane-2" hidden>
@@ -305,6 +306,10 @@
         <span class="enquiry-done-icon" aria-hidden="true"><svg class="icon"><use href="/assets/icons.svg#i-check"/></svg></span>
         <h3 tabindex="-1">Thanks, we have it</h3>
         <p class="enquiry-sub">A specialist will call you back. If it is urgent, message us on WhatsApp and we will pick it up there.</p>
+        <div class="offer-ask" id="offer-ask" hidden>
+          <p id="offer-ask-text" role="status"><strong>Want to hear when prices drop?</strong> We can send offers to your WhatsApp. You can stop at any time.</p>
+          <button type="button" class="btn btn-accent btn-block" id="offer-yes">Yes, send me offers</button>
+        </div>
         <a class="btn btn-outline btn-block" id="enquiry-wa" href="https://wa.me/919419008453" target="_blank" rel="noopener"><svg class="icon"><use href="/assets/icons.svg#i-whatsapp"/></svg>Also send on WhatsApp</a>
         <button type="button" class="btn btn-dark btn-block" data-close-enquiry>Done</button>
       </div>

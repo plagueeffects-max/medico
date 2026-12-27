@@ -249,6 +249,19 @@ if (dialog && form) {
     input.closest('.field').classList.remove('has-error');
     document.getElementById(`${input.id}-error`).textContent = '';
   };
+  // Second, separate ask on the thank-you step, for people who left the box empty
+  let askId = '';
+  const ask = document.getElementById('offer-ask');
+  const askText = document.getElementById('offer-ask-text');
+  const askHtml = askText.innerHTML;
+  const yes = document.getElementById('offer-yes');
+  yes.addEventListener('click', async () => {
+    yes.disabled = true;
+    const ok = await fetch('/api/inquiry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ offers: 'yes', draft: askId, only: true }) }).then((r) => r.ok, () => false);
+    yes.disabled = false;
+    askText.textContent = ok ? 'Done. We will send offers to your WhatsApp.' : 'That did not go through. Please try again.';
+    yes.hidden = ok;
+  });
   const page = () => `${location.pathname}${mode !== 'quote' ? ` (${mode})` : ''}`;
   window.MedicoDraft.watch(form, page);
   document.getElementById('enquiry-back').addEventListener('click', () => showPane(1));
@@ -278,6 +291,7 @@ if (dialog && form) {
       website: form.elements.website.value,
       page: page(),
       draft: window.MedicoDraft.id(),
+      offers: form.elements.offers.checked ? 'yes' : '',
     };
     const lines = [
       mode === 'callback' ? 'Hello Medico, please call me back.' : 'Hello Medico, I would like some help.',
@@ -304,6 +318,10 @@ if (dialog && form) {
       // 2. Email alert via Web3Forms. Skipped for bots caught by the honeypot.
       const emailed = data.website ? true : await sendEmailAlert(data);
       if (!saved && !emailed) throw new Error('not delivered');
+      askId = data.draft;
+      askText.innerHTML = askHtml;
+      yes.hidden = false;
+      ask.hidden = !saved || Boolean(data.offers) || !rules.isMobile(phone.value); // WhatsApp needs a mobile
       form.reset();
       form.querySelectorAll('.is-ok').forEach((f) => f.classList.remove('is-ok'));
       window.MedicoDraft.forget();

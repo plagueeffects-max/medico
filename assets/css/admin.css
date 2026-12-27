@@ -1020,7 +1020,7 @@ body.has-savebar .toasts { bottom: 88px; }
 .table td.num { white-space: nowrap; }
 
 .table td.small { overflow-wrap: anywhere; }
-.card-body > .table td small { display: block; }
+.card-body > .table td small, .dialog-body > .table td small { display: block; }
 .modal fieldset, dialog fieldset { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 14px; margin: 0 0 14px; }
 /* Inventory */
 .dt [data-count], .dt [data-level] { width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -1191,3 +1191,40 @@ body.has-savebar .toasts { bottom: 88px; }
   .act-cell:nth-child(n + 3) { border-top: 1px solid var(--line); }
 }
 @media (max-width: 600px) { .act-cell { padding-inline: 14px; } .act-chart { padding-inline: 14px; } .act-when { width: 100%; } .act-when .chart-date { padding-inline: 4px; } .act-when .chart-date { margin: 0 auto; } .act-key { gap: 12px; flex-wrap: wrap; } }
+
+/* A status you can press: the badge itself, with a small arrow */
+.dt-status { font-family: inherit; cursor: pointer; position: relative; transition: filter .12s ease-out; }
+.dt-status::after { content: ''; position: absolute; inset: -9px -4px; } /* a full-size target for a finger */
+.dt-status .dt-chevron { width: 13px; height: 13px; margin-right: -3px; fill: none; stroke: currentColor; stroke-width: 2.2; opacity: .75; transform: none; }
+.dt-status[aria-expanded="true"] .dt-chevron { transform: rotate(180deg); }
+.dt-status.is-busy { opacity: .5; }
+@media (hover: hover) { .dt-status:hover { filter: brightness(.95); } }
+.dt-menu [aria-current] { font-weight: 560; }
+.dt-menu [aria-current] svg.i { margin-left: auto; color: var(--ink); }
+
+/* Orders by stage, above the list */
+.order-stages { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-bottom: 18px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.order-stages .act-cell[aria-pressed="true"]::after { bottom: 0; }
+.order-stages small { font-size: 12px; }
+@media (max-width: 1000px) { .order-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); } .order-stages .act-cell:nth-child(n) { border-left: 0; border-top: 0; } .order-stages .act-cell:not(:nth-child(3n + 1)) { border-left: 1px solid var(--line); } .order-stages .act-cell:nth-child(n + 4) { border-top: 1px solid var(--line); } }
+@media (max-width: 600px) { .order-stages .act-cell { padding: 10px 10px 8px; } }
+
+/* Overview: money and follow-ups, then what sold most */
+.follow { margin-bottom: 28px; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
+.follow .act-cell { text-decoration: none; }
+.follow small { font-size: 12.5px; }
+.follow .is-late strong { color: var(--accent-ink); }
+.follow .act-label { white-space: normal; }
+@media (max-width: 1000px) { .follow { grid-template-columns: repeat(2, minmax(0, 1fr)); } .follow .act-cell:nth-child(3) { border-left: 0; } .follow .act-cell:nth-child(n + 3) { border-top: 1px solid var(--line); } }
+.best { border-radius: var(--radius-lg); margin-bottom: 28px; overflow: hidden; }
+.best .card-head { padding-inline: 18px; }
+.best ol { list-style: none; margin: 0; padding: 0; }
+.best li + li { border-top: 1px solid var(--line-2); }
+.best li a { display: flex; align-items: center; gap: 14px; padding: 11px 18px; text-decoration: none; transition: background .12s ease-out; }
+.best li a:hover { background: var(--canvas-subtle); }
+.best-n { flex: none; width: 14px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.best .thumb { flex: none; }
+.best li strong { flex: 1; min-width: 0; font-weight: 560; overflow-wrap: anywhere; }
+.best-sum { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.best-sum small { display: block; color: var(--muted); font-size: 12.5px; }
+.best > p { margin: 0; padding: 14px 18px; font-size: 13.5px; }

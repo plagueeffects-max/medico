@@ -22,7 +22,7 @@
     const link = (p) => `article/${encodeURIComponent(p.id)}`;
     const COLS = [
       { key: 'title', label: 'Article', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => `<div class="dt-who"><img class="article-cover-thumb" src="${h(p.cover_image || '/images/blog-featured-icu.webp')}" alt="" loading="lazy"><div><a class="row-title" href="#${link(p)}">${h(p.title || 'Untitled')}</a><small>${h(p.category || '')}${p.is_featured ? ' · Featured' : ''}${p.ai_generated ? ' · Written by AI' : ''}</small></div></div>` },
-      { key: 'status', label: 'Status', html: (p) => `<div class="row-tight">${statusBadge(p)}</div>` },
+      { key: 'status', label: 'Status', html: (p) => `<div class="row-tight">${statusBadge(p, true)}</div>` },
       { key: 'date', label: 'Date', cls: 'small', sort: (p) => Date.parse(p.published_at || p.created_at), first: 'desc', text: (p) => fmtDate(p.published_at || p.created_at) },
       { key: 'do', cls: 'actions', html: (p) => `<button type="button" class="btn btn-sm" data-act="${p.status === 'published' ? 'unpublish' : 'publish'}">${p.status === 'published' ? 'Unpublish' : 'Publish'}</button>${p.status === 'published' ? `<a class="btn btn-sm btn-ghost btn-icon" href="/blog/${encodeURIComponent(p.slug)}" target="_blank" rel="noopener" data-tip="See on the website" aria-label="See it on the website">${icon('external')}</a>` : ''}<button type="button" class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-tip="Delete" aria-label="Delete ${h(p.title)}">${icon('trash')}</button>` },
     ];
@@ -43,6 +43,7 @@
       filters: [{ key: 'category', label: 'Topic', options: [['', 'All topics'], ...CATEGORIES.map((x) => [x, x])], test: (p, v) => p.category === v }],
       open: (p) => { location.hash = link(p); },
       actions: {
+        status: (p, btn) => window.AdminTable.menu(btn, [['published', 'Live'], ['draft', 'Draft']].map(([act, label]) => ({ act, label, on: act === p.status })), (to) => setStatus(p, to)),
         publish: (p) => setStatus(p, 'published'), unpublish: (p) => setStatus(p, 'draft'),
         delete: async (p) => {
           if (!(await confirmBox('Delete this article?', `<strong>${h(p.title)}</strong> will be removed for good.${p.status === 'published' ? ' Anyone with the link will see "page not found". To take it off the website but keep it, use Unpublish instead.' : ''}`, { ok: 'Delete', danger: true }))) return;
@@ -816,6 +817,7 @@
   }
 
   /* ================= Products ================= */
+  const STOCK_WORDS = { 'In Stock': 'In stock', 'Order on Request': 'Order on request', 'Out of Stock': 'Out of stock' };
   views.products = async (el) => {
     setHeader('Products', `<a class="btn btn-primary" href="#product/new">${icon('plus')}<span class="desktop-only">Add product</span></a>`);
     el.innerHTML = '<p class="page-lead">The equipment shown in your online catalogue. Switch <strong>Shown</strong> off to hide a product without deleting it. Tap a product to change it.</p><div data-list></div>';
@@ -824,11 +826,11 @@
     const COLS = [
       { key: 'title', label: 'Product', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => `<div class="dt-who">${p.main_image ? `<img class="thumb" src="${h(p.main_image)}" alt="" loading="lazy">` : ''}<div><a class="row-title" href="#${link(p)}">${h(p.title)}</a><small>${h([p.brand, p.description].filter(Boolean).join(' · '))}</small></div></div>` },
       { key: 'category', label: 'Category', cls: 'small', sort: (p) => p.category, text: (p) => p.category || 'General' },
-      { key: 'stock', label: 'Availability', html: (p) => `<span class="badge ${p.stock === 'In Stock' || !p.stock ? 'badge-emerald' : 'badge-ghost'}">${h(p.stock === 'In Stock' ? 'In stock' : p.stock || 'In stock')}</span>` },
+      { key: 'stock', label: 'Availability', html: (p) => { const s = p.stock || 'In Stock'; return window.AdminTable.status(STOCK_WORDS[s] || s, s === 'In Stock' ? 'badge-emerald' : 'badge-ghost', p.title); } },
       { key: 'shown', label: 'Shown', sort: (p) => (p.is_visible ? 1 : 0), first: 'desc', html: (p) => `<label class="switch"><input type="checkbox" data-visible ${p.is_visible ? 'checked' : ''} aria-label="Show ${h(p.title)} on the website"></label>` },
       { key: 'do', cls: 'actions', html: (p) => `<a class="btn btn-sm btn-ghost btn-icon" href="/product/${encodeURIComponent(p.id)}" target="_blank" rel="noopener" data-tip="See on the website" aria-label="See it on the website">${icon('external')}</a><button type="button" class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-tip="Delete" aria-label="Delete ${h(p.title)}">${icon('trash')}</button>` },
     ];
-    const show = (p, on) => api('PUT', 'products', { ...toProductBody(p), is_visible: on });
+    const show = (p, on) => api('PUT', 'products', { id: p.id, is_visible: on });
     const table = window.AdminTable.mount($('[data-list]', el), {
       noun: ['product', 'products'], columns: COLS, name: (p) => p.title,
       load: async () => { data = (await api('GET', 'products')).data; return data; },
@@ -846,6 +848,10 @@
         await table.load().catch(toastError);
       },
       actions: {
+        status: (p, btn) => window.AdminTable.menu(btn, Object.entries(STOCK_WORDS).map(([act, label]) => ({ act, label, on: act === (p.stock || 'In Stock') })), async (stock) => {
+          try { await busy(btn, () => api('PUT', 'products', { id: p.id, stock })); toast(`${p.title}: ${STOCK_WORDS[stock].toLowerCase()}`); } catch (err) { toastError(err); }
+          await table.load().catch(toastError);
+        }),
         delete: async (p) => {
           if (!(await confirmBox('Delete this product?', `<strong>${h(p.title)}</strong> will be removed from your catalogue for good. To keep it for later, switch off <strong>Shown</strong> instead.`, { ok: 'Delete', danger: true }))) return;
           await api('DELETE', `products?id=${encodeURIComponent(p.id)}`).then(() => toast('Product deleted')).catch(toastError);
@@ -862,12 +868,6 @@
     });
     await table.load();
   };
-
-  const toProductBody = (p) => ({
-    id: p.id, title: p.title, category: p.category, brand: p.brand, price: p.price, originalPrice: p.original_price, stock: p.stock, description: p.description,
-    mainImage: p.main_image, galleryImages: p.gallery_images, features: p.features, longDescription: p.long_description, specifications: p.specifications,
-    inTheBox: p.in_the_box, sku: p.sku, sort_order: p.sort_order, is_visible: p.is_visible,
-  });
 
   views.product = async (el, [id = 'new']) => {
     const isNew = id === 'new';

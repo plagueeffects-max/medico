@@ -297,6 +297,48 @@ function parseNotes(notes) {
 }
 
 const nextStatus = (s) => ({ paid: 'packed', confirmed: 'packed', packed: 'shipped', shipped: 'delivered' }[s] || null);
+/** The steps staff may choose for an order now. The status menu shows exactly these, and changeOrder checks each one again. */
+const PIPELINE = ['approved', 'packed', 'shipped', 'delivered'];
+function orderMoves(o, hasItems) {
+  if (inReview(o)) return ['approve', 'decline'];
+  if (o.status === 'pending_payment') return ['cancel'];
+  const at = ['paid', 'confirmed'].includes(o.status) ? 'approved' : o.status;
+  if (!PIPELINE.includes(at)) return []; // cancelled, expired and refunded are final: the units are back in stock
+  return [...(hasItems ? PIPELINE.filter((s) => s !== at) : []), ...(o.to_confirm && !o.paid_at ? ['pay'] : []),
+    ...(at === 'delivered' || (at === 'shipped' && !o.to_confirm) ? [] : ['cancel'])];
+}
+const HAS_ITEMS = 'EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)';
+/** Orders by stage. Each count is the number of rows its own filter lists. */
+const STAGES = {
+  review: IN_REVIEW,
+  to_pack: `(o.status IN ('paid','confirmed') AND NOT ${IN_REVIEW} AND ${HAS_ITEMS})`,
+  packed: `o.status = 'packed'`, shipped: `o.status = 'shipped'`, delivered: `o.status = 'delivered'`,
+  unpaid: `(o.to_confirm AND o.paid_at IS NULL AND o.status IN ('confirmed','packed','shipped','delivered'))`,
+};
+/** What the overview shows as still to do or to collect, and what sold most this month (India time). */
+const IST_DAY = `(now() AT TIME ZONE 'Asia/Kolkata')::date`;
+const RENT_DUE = `(r.status = 'out' AND r.to_date <= ${IST_DAY})`;
+async function followUps() {
+  const [[f], best] = await Promise.all([
+    query(`SELECT (SELECT count(*)::int FROM medico_orders o WHERE ${STAGES.unpaid}) AS unpaid_n,
+        (SELECT COALESCE(sum(o.total_paise + ${RENTAL_SUM}), 0)::float8 FROM medico_orders o WHERE ${STAGES.unpaid}) AS unpaid_paise,
+        (SELECT count(*)::int FROM medico_rental_requests r WHERE ${RENT_DUE} AND r.to_date < ${IST_DAY}) AS rent_late,
+        (SELECT count(*)::int FROM medico_rental_requests r WHERE ${RENT_DUE} AND r.to_date = ${IST_DAY}) AS rent_today,
+        (SELECT count(*)::int FROM medico_orders WHERE status = 'refund_due') AS refund_n,
+        (SELECT COALESCE(sum(GREATEST(o.total_paise - COALESCE((SELECT sum(p.refunded_paise) FROM medico_payments p WHERE p.order_id = o.id), 0), 0)), 0)::float8 FROM medico_orders o WHERE o.status = 'refund_due') AS refund_paise,
+        (SELECT count(*)::int FROM medico_inquiries WHERE status = 'new' AND created_at < now() - interval '1 day') AS enquiry_n,
+        (SELECT min(created_at) FROM medico_inquiries WHERE status = 'new' AND created_at < now() - interval '1 day') AS enquiry_oldest`),
+    query(`SELECT i.product_id AS id, COALESCE(max(p.title), max(i.title)) AS title, max(p.main_image) AS main_image, sum(i.qty)::int AS qty, COALESCE(sum(i.unit_price_paise * i.qty::bigint - i.discount_paise), 0)::float8 AS paise
+             FROM medico_order_items i JOIN medico_orders o ON o.id = i.order_id LEFT JOIN medico_products p ON p.id = i.product_id
+            WHERE o.status IN ('confirmed','paid','packed','shipped','delivered') AND o.created_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'
+            GROUP BY i.product_id ORDER BY 4 DESC, 5 DESC, 2 LIMIT 5`),
+  ]);
+  return { ...f, best };
+}
+async function orderStages() {
+  const [r] = await query(`SELECT ${Object.entries(STAGES).map(([k, w]) => `count(*) FILTER (WHERE ${w})::int AS ${k}, min(o.created_at) FILTER (WHERE ${w}) AS ${k}_oldest`).join(', ')} FROM medico_orders o`);
+  return Object.keys(STAGES).map((k) => ({ key: k, n: r[k], oldest: r[`${k}_oldest`] }));
+}
 const inReview = (o) => o.status === 'placed' || (o.status === 'paid' && !o.to_confirm && !o.approved_at);
 const payLink = (id) => (/^pay_[A-Za-z0-9]+$/.test(id) ? `https://dashboard.razorpay.com/app/payments/${id}` : null);
 
@@ -309,7 +351,7 @@ const RENTAL_SORT = { equipment: 'lower(p.title)', customer: 'lower(r.buyer_name
 async function listOrders({ status, q, page, sort, dir } = {}) {
   const where = ['TRUE'];
   const params = [];
-  if (status === 'review') where.push(IN_REVIEW);
+  if (Object.hasOwn(STAGES, String(status))) where.push(STAGES[status]);
   else if (ORDER_STATUSES.includes(status)) { params.push(status); where.push(`o.status = $${params.length}`); }
   const term = str(q, 80);
   if (term) {
@@ -325,13 +367,13 @@ async function listOrders({ status, q, page, sort, dir } = {}) {
   const rows = await query(
     `SELECT o.id, o.status, o.created_at, o.paid_at, o.buyer_name, o.buyer_phone, o.total_paise, o.courier, o.tracking_number, o.invoice_number,
             (SELECT COALESCE(sum(qty), 0)::int FROM medico_order_items i WHERE i.order_id = o.id) AS item_count,
-            o.to_confirm, (SELECT count(*)::int FROM medico_rental_requests r WHERE r.order_id = o.id) AS rental_count,
+            o.to_confirm, o.approved_at, (SELECT count(*)::int FROM medico_rental_requests r WHERE r.order_id = o.id) AS rental_count,
             EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id AND i.unit_price_paise IS NULL) AS price_open,
             ${IN_REVIEW} AS review, count(*) OVER ()::int AS total,
             ${RENTAL_SUM} AS rental_paise
        FROM medico_orders o WHERE ${where.join(' AND ')}
       ORDER BY ${sortBy(ORDER_SORT, sort, dir)}${IN_REVIEW} DESC, o.created_at DESC, o.id LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
-  return { orders: rows.map(({ total, ...r }) => r), total: rows[0] ? rows[0].total : 0, page: p, pageSize: PAGE_SIZE };
+  return { orders: rows.map(({ total, approved_at, ...r }) => ({ ...r, moves: orderMoves({ ...r, approved_at }, r.item_count > 0) })), total: rows[0] ? rows[0].total : 0, page: p, pageSize: PAGE_SIZE };
 }
 
 /** Orders that need a person: refund due, disputes, extra payments, not yet acknowledged. */
@@ -365,7 +407,7 @@ async function getOrder(id) {
   const n = parseNotes(notes);
   return {
     // A rental is handed over from the Rentals screen, so an order with nothing to pack has no next step
-    order: { ...order, review: inReview(o), nextStatus: inReview(o) || !items.length ? null : nextStatus(o.status) },
+    order: { ...order, review: inReview(o), nextStatus: inReview(o) || !items.length ? null : nextStatus(o.status), moves: orderMoves(o, items.length > 0) },
     items, rentals, deliveryOpen: o.status === 'placed' && settings.shop_delivery_charge === null,
     payments: payments.map((p) => ({ ...p, dashboardUrl: payLink(p.razorpay_payment_id) })),
     stockMoves: moves,
@@ -389,24 +431,29 @@ async function changeOrder(body, actor) {
   if (action === 'status') {
     const to = body.to;
     if (to === 'paid') throw fail(400, 'not_allowed', 'An order becomes paid only when Razorpay confirms the payment. It cannot be marked paid here.');
-    const from = ORDER_FROM[to];
+    // `from` is the status the menu was opened on: staff may then jump or step back, and a stale page still cannot overwrite a newer change
+    const free = body.from !== undefined;
+    const from = free ? (['paid', 'confirmed', 'packed', 'shipped', 'delivered'].includes(body.from) && PIPELINE.includes(to) && to !== body.from ? [body.from] : null) : ORDER_FROM[to];
     if (!from) throw fail(400, 'not_allowed', 'That step is not allowed. Orders go paid or confirmed, packed, shipped, delivered.');
+    const back = body.from === 'delivered'; // already sent once, so the customer gets no second message
     const courier = to === 'shipped' ? cleanTrack(body.courier, 'The courier') : null;
     const tracking = to === 'shipped' ? cleanTrack(body.trackingNumber, 'The tracking number') : null;
     const rows = await query(
       `WITH was AS (SELECT status FROM medico_orders WHERE id = $1),
-            u AS (UPDATE medico_orders SET status = $2::varchar, courier = COALESCE($4::varchar, courier), tracking_number = COALESCE($5::varchar, tracking_number), updated_at = now()
-                   WHERE id = $1 AND status = ANY($3) AND ($2::text <> 'packed' OR to_confirm OR approved_at IS NOT NULL) RETURNING id),
+            u AS (UPDATE medico_orders SET status = CASE WHEN $2::text <> 'approved' THEN $2::varchar WHEN to_confirm AND paid_at IS NULL THEN 'confirmed' ELSE 'paid' END,
+                     approved_at = CASE WHEN $2::text = 'approved' THEN COALESCE(approved_at, now()) ELSE approved_at END, courier = COALESCE($4::varchar, courier), tracking_number = COALESCE($5::varchar, tracking_number), updated_at = now()
+                   WHERE id = $1 AND status = ANY($3) AND (status <> 'paid' OR to_confirm OR approved_at IS NOT NULL)
+                     AND (NOT $7::boolean OR EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = medico_orders.id)) RETURNING id),
             a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail)
                   SELECT $6, 'order_status', 'order', id, jsonb_build_object('from', (SELECT status FROM was), 'to', $2::text) FROM u)
-       SELECT id FROM u`, [id, to, from, courier, tracking, who]);
+       SELECT id FROM u`, [id, to, from, courier, tracking, who, free]);
     if (rows.length) {
-      if (to === 'shipped') await mail.orderUpdate(id, 'shipped');
+      if (to === 'shipped' && !back) await mail.orderUpdate(id, 'shipped');
       return { status: to };
     }
     const [cur] = await query(`SELECT status, to_confirm, approved_at FROM medico_orders WHERE id = $1`, [id]);
     if (!cur) throw fail(404, 'not_found', 'Order not found.');
-    if (to === 'packed' && inReview(cur)) throw fail(409, 'not_approved', 'Approve this order first.');
+    if (inReview(cur) && (free || to === 'packed')) throw fail(409, 'not_approved', 'Approve this order first.');
     throw fail(409, 'status_changed', `This order is now "${cur.status}", so it cannot move to "${to}". Reload and check.`, { status: cur.status });
   }
 
@@ -626,7 +673,8 @@ async function exportCsv({ from, to, kind }, actor) {
 async function listRentals({ status, q, page, sort, dir } = {}) {
   const where = [];
   const params = [];
-  if (RENTAL_STATUSES.includes(status)) { params.push(status); where.push(`r.status = $${params.length}`); }
+  if (status === 'due') where.push(RENT_DUE);
+  else if (RENTAL_STATUSES.includes(status)) { params.push(status); where.push(`r.status = $${params.length}`); }
   const term = str(q, 80);
   if (term) {
     params.push(`%${likeEscape(term)}%`);
@@ -746,6 +794,25 @@ async function changeRental(body, actor) {
     if (!rows.length) await stateError('cancelled');
     return { status: 'cancelled' };
   }
+  if (body.action === 'undo') {
+    // One step back, for a mistake. `from` is what the screen showed, so a stale page changes nothing
+    const undo = {
+      confirmed: ['requested', `status = 'requested'`, ''],
+      out: ['confirmed', `status = 'confirmed', id_type = NULL, id_last4 = NULL, handover_condition = NULL`, ''],
+      returned: ['out', `status = 'out', return_condition = NULL, returned_on = NULL, late_fee_paise = 0, damage_paise = 0`, ''],
+      cancelled: ['requested', `status = 'requested'`, ` AND NOT EXISTS (SELECT 1 FROM medico_orders o WHERE o.id = medico_rental_requests.order_id AND o.status IN ('cancelled','expired','refund_due','refunded'))`],
+    };
+    const from = String(body.from);
+    if (!Object.hasOwn(undo, from)) throw fail(400, 'bad_action', 'That rental cannot go back a step.');
+    const [to, set, extra] = undo[from];
+    const rows = await step(set, `status = '${from}'${extra}`, 'rental_undo', from, to, [id, who]);
+    if (!rows.length) {
+      const [cur] = await query(`SELECT status FROM medico_rental_requests WHERE id = $1`, [id]);
+      if (cur && cur.status === from) throw fail(409, 'order_closed', 'The order this rental belongs to was cancelled, so the rental cannot be opened again.');
+      await stateError('moved back');
+    }
+    return { status: to };
+  }
   throw fail(400, 'bad_action', 'Unknown rental action.');
 }
 
@@ -825,5 +892,5 @@ module.exports = {
   exportCsv, csvCell,
   listRentals, getRental, rentalCalendar, changeRental,
   cleanShopSettings, saveShopSettings, getShopSettings, SHOP_KEYS, recentAudit,
-  LOW_STOCK, LOW_AT, IN_REVIEW, ORDER_STATUSES, RENTAL_STATUSES, ID_TYPES, fail,
+  LOW_STOCK, LOW_AT, IN_REVIEW, orderStages, followUps, ORDER_STATUSES, RENTAL_STATUSES, ID_TYPES, fail,
 };

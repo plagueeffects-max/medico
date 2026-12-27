@@ -37,6 +37,21 @@
     const { icon, waLink } = window.Admin; const wa = waLink(phone, name, about);
     return `<a class="btn btn-sm btn-icon" href="tel:${h(digits)}" data-tip="Call" aria-label="Call ${h(name)}">${icon('phone')}</a>${wa ? `<a class="btn btn-sm btn-icon" href="${h(wa)}" target="_blank" rel="noopener" data-tip="WhatsApp" aria-label="WhatsApp ${h(name)}">${icon('whatsapp')}</a>` : ''}`;
   };
+  /** The status menus. The words of a step, in the order they are shown; the server says which steps an order may take. */
+  const MOVES = { approve: 'Approve order', decline: 'Decline', approved: 'Approved, to pack', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered', pay: 'Record payment', cancel: 'Cancel order' };
+  const orderMenu = (o) => {
+    const at = ['paid', 'confirmed'].includes(o.status) ? 'approved' : o.status;
+    return Object.entries(MOVES).filter(([k]) => o.moves.includes(k) || (k === at && !o.review)).map(([act, label]) => ({ act, on: act === at, label: act === at ? ORDER_LABEL[o.status] : label, danger: ['decline', 'cancel'].includes(act) }));
+  };
+  const orderStatus = (o) => (o.moves && o.moves.length ? window.AdminTable.status(o.review ? 'Needs approval' : ORDER_LABEL[o.status], o.review ? 'badge-amber' : ORDER_TONE[o.status] || '', `order ${o.id}`) : orderBadge(o.status, o.review));
+  const lateBadge = (to) => { const now = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10); return to < now ? badge('Late', 'badge-accent') : to === now ? badge('Due today', 'badge-amber') : ''; };
+  const RENT_MOVES = {
+    requested: [['confirm', 'Confirm booking'], ['cancel', 'Cancel booking']], confirmed: [['undo', 'Back to requested'], ['handover', 'Hand over'], ['cancel', 'Cancel booking']],
+    out: [['undo', 'Back to confirmed'], ['return', 'Record return']], returned: [['undo', 'Back to out with customer']], cancelled: [['undo', 'Open again as requested']],
+  };
+  const rentMenu = (r) => [{ act: 'now', label: RENT_LABEL[r.status], on: true }, ...RENT_MOVES[r.status].map(([act, label]) => ({ act, label, danger: act === 'cancel' }))];
+  const rentStatus = (r) => window.AdminTable.status(RENT_LABEL[r.status], RENT_TONE[r.status], r.product_title || 'rental');
+  const STAGE = { review: ['Needs approval', 'waiting since'], to_pack: ['To pack', 'oldest from'], packed: ['Packed', 'oldest from'], shipped: ['Shipped', 'oldest from'], delivered: ['Delivered', ''], unpaid: ['Not paid yet', 'oldest from'] };
   const NOT_PAID = (o) => o.to_confirm && o.paid_at === null && ['confirmed', 'packed', 'shipped', 'delivered'].includes(o.status);
   const STOCK_STATE = { out: ['Out of stock', 'badge-accent'], low: ['Running low', 'badge-amber'], ok: ['In stock', 'badge-emerald'], uncounted: ['Not counted', 'badge-ghost'] };
   const OFFER_STATE = { live: ['Live', 'badge-emerald'], scheduled: ['Starts later', 'badge-blue'], ended: ['Ended', 'badge-ghost'], used_up: ['Used up', 'badge-ghost'], off: ['Off', 'badge-ghost'] };
@@ -48,7 +63,7 @@
     orders: [
       { key: 'order', label: 'Order', title: true, cls: 'title-cell', html: (o) => `<a class="row-title" href="#order/${encodeURIComponent(o.id)}">${h(o.id)}</a><small>${[o.item_count ? some(o.item_count, 'item') : '', o.rental_count ? some(o.rental_count, 'rental') : ''].filter(Boolean).join(', ')}</small>` },
       { key: 'buyer', label: 'Customer', sort: true, html: (o) => person(o.buyer_name, o.buyer_phone) },
-      { key: 'status', label: 'Status', html: (o) => `${orderBadge(o.status, o.review)}${NOT_PAID(o) ? '<small>not paid yet</small>' : ''}` },
+      { key: 'status', label: 'Status', html: (o) => `${orderStatus(o)}${NOT_PAID(o) ? '<small>not paid yet</small>' : ''}` },
       { key: 'placed', label: 'Placed', sort: true, first: 'desc', cls: 'dt-when', html: (o) => { const [date, time] = day(o.created_at).split(/, (?=\d+:)/); return `${h(date)}<small>${h(time)}</small>`; } },
       { key: 'invoice', label: 'Invoice', cls: 'small dt-extra dt-when', html: (o) => (o.invoice_number ? h(o.invoice_number) : '<span class="muted">none</span>') },
       { key: 'total', label: 'Total', num: true, sort: true, first: 'desc', html: (o) => (o.price_open ? '<span class="muted">price needed</span>' : h(rs(o.total_paise + Number(o.rental_paise || 0)))) },
@@ -57,8 +72,8 @@
     rentals: [
       { key: 'equipment', label: 'Equipment', title: true, cls: 'title-cell', sort: true, html: (r) => `<button type="button" class="row-title" data-open>${h(r.product_title || r.product_id)}</button><small>${h(some(Number(r.qty), 'unit'))}</small>` },
       { key: 'customer', label: 'Customer', sort: true, html: (r) => person(r.buyer_name, r.buyer_phone) },
-      { key: 'status', label: 'Status', html: (r) => rentBadge(r.status) },
-      { key: 'dates', label: 'Dates', cls: 'dt-when', sort: true, html: (r) => `${h(dayOnly(r.from_date))}<small>to ${h(dayOnly(r.to_date))}</small>` },
+      { key: 'status', label: 'Status', html: rentStatus },
+      { key: 'dates', label: 'Dates', cls: 'dt-when', sort: true, html: (r) => `${h(dayOnly(r.from_date))}<small>to ${h(dayOnly(r.to_date))}</small>${r.status === 'out' ? lateBadge(r.to_date) : ''}` },
       { key: 'rent', label: 'Rent', num: true, sort: true, first: 'desc', html: (r) => `${h(rs(r.rent_paise - (r.discount_paise || 0)))}<small>${r.deposit_paise === null ? 'deposit not agreed' : r.deposit_paise ? `and ${h(rs(r.deposit_paise))} deposit` : ''}</small>` },
       { key: 'do', cls: 'actions', html: (r) => `${{ requested: 'Confirm', confirmed: 'Hand over', out: 'Return' }[r.status] ? `<button type="button" class="btn btn-sm" data-open>${{ requested: 'Confirm', confirmed: 'Hand over', out: 'Return' }[r.status]}</button>` : ''}${reach(r.buyer_name, r.buyer_phone, 'about your rental')}` },
     ],
@@ -67,16 +82,23 @@
       { key: 'rent', label: 'Rent per day', num: true, sort: (p) => number(p.rent_per_day), first: 'desc', html: (p) => (p.rent_per_day ? h(rupees(p.rent_per_day)) : '<span class="muted">none</span>') },
       { key: 'deposit', label: 'Deposit', num: true, sort: (p) => number(p.rental_deposit), first: 'desc', html: (p) => (p.rental_deposit === null ? '<span class="muted">not set</span>' : h(rupees(p.rental_deposit))) },
       { key: 'units', label: 'Units', num: true, sort: (p) => Number(p.rental_units || 0), first: 'desc', text: (p) => p.rental_units ?? 0 },
-      { key: 'site', label: 'On the website', html: (p) => `${badge(...onSite(p))}${p.rental_missing.length ? `<small>Booking needs ${h(p.rental_missing.map((m) => m.text).join(', '))}</small>` : p.rental_enabled ? '' : '<small>Ready. Switch booking on in Edit.</small>'}` },
+      { key: 'site', label: 'On the website', html: (p) => `${p.is_visible === false ? badge(...onSite(p)) : window.AdminTable.status(...onSite(p), p.title)}${p.rental_missing.length ? `<small>Booking needs ${h(p.rental_missing.map((m) => m.text).join(', '))}</small>` : p.rental_enabled ? '' : '<small>Ready. Switch booking on in Edit.</small>'}` },
       { key: 'do', cls: 'actions', html: (p) => `<button type="button" class="btn btn-sm" data-open aria-label="Edit ${h(p.title)}">Edit</button>` },
     ],
     offers: [
       { key: 'name', label: 'Offer', title: true, cls: 'title-cell', sort: (o) => o.name, html: (o) => `${h(o.name)}<small>${h(o.summary)}</small>` },
       { key: 'code', label: 'Code', html: (o) => (o.code ? `<span class="dt-code">${h(o.code)}</span>` : '<span class="muted">applies by itself</span>') },
-      { key: 'status', label: 'Status', html: (o) => badge(...OFFER_STATE[o.state]) },
-      { key: 'used', label: 'Used', num: true, sort: (o) => Number(o.uses), first: 'desc', html: (o) => `${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}${o.given_paise ? `<small>${h(rs(o.given_paise))} off ${h(rs(o.earned_paise + o.given_paise))}</small>` : ''}` },
+      { key: 'status', label: 'Status', html: (o) => window.AdminTable.status(...OFFER_STATE[o.state], o.name) },
+      { key: 'used', label: 'Used', num: true, sort: (o) => Number(o.uses), first: 'desc', html: (o) => `${o.uses ? `<button type="button" class="row-title" data-act="uses" aria-label="See who used ${h(o.name)}">${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}</button>` : `0${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''}`}${o.given_paise ? `<small>${h(rs(o.given_paise))} off ${h(rs(o.earned_paise + o.given_paise))}</small>` : ''}` },
       { key: 'site', label: 'On the website', cls: 'small', html: (o) => (o.on_strip ? 'Showing at the top of every page' : o.show_strip && o.state === 'live' ? '<span class="muted">Not showing: the shop is closed, nothing is open for booking, or a newer offer is showing</span>' : '<span class="muted">No</span>') },
       { key: 'do', cls: 'actions', html: (o) => `<button type="button" class="btn btn-sm" data-open aria-label="Edit ${h(o.name)}">Edit</button>` },
+    ],
+    uses: [
+      { key: 'who', label: 'Customer', title: true, cls: 'title-cell', html: (u) => `${h(u.buyer_name)}<small>${h(u.buyer_phone)}</small>` },
+      { key: 'what', label: 'Used for', html: (u) => `${h(u.what)}${u.kind === 'order' ? `<small><a href="#order/${encodeURIComponent(u.id)}" data-close>${h(u.id)}</a></small>` : ''}` },
+      { key: 'when', label: 'When', cls: 'dt-when', html: (u) => h(day(u.created_at).split(/, (?=\d+:)/)[0]) },
+      { key: 'status', label: 'Status', html: (u) => (u.kind === 'order' ? orderBadge(u.status, u.status === 'placed') : rentBadge(u.status)) },
+      { key: 'off', label: 'Taken off', num: true, html: (u) => `${h(rs(u.off_paise))}<small>pays ${h(rs(u.spent_paise))}</small>` },
     ],
     stock: [
       { key: 'title', label: 'Product', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => thing(p, [p.sku, p.category, p.is_visible ? '' : 'hidden'].filter(Boolean).join(' · ')) },
@@ -118,7 +140,7 @@
       ${o.review ? `<section class="notice-banner is-amber"><div class="notice-banner-body"><strong>${o.status === 'paid' ? 'Paid online. Check it, then approve.' : `Call ${h(o.buyer_name)} on <a href="tel:${h(o.buyer_phone)}">${h(o.buyer_phone)}</a>`}</strong><p>${o.status === 'paid' ? 'Its units are already taken out of stock. If you decline, pay the money back in Razorpay.' : `Agree the ${priceOpen ? 'price, ' : ''}${depositOpen ? 'deposit, ' : ''}delivery and how they pay. Nothing has been paid. Counted items are held for this order.`}</p></div><div class="notice-banner-actions"><button class="btn" data-act="decline">Decline</button><button class="btn btn-primary" data-act="approve">Approve order</button></div></section>` : ''}
       ${o.decline_reason ? `<div class="notice">${h(o.status === 'refund_due' ? 'Declined, refund due' : 'Declined')}: ${h(o.decline_reason)}</div>` : ''}
       ${d.alerts && d.alerts.length ? `<div class="notice-banner is-accent"><div class="notice-banner-body"><strong>Needs action</strong><ul class="list">${d.alerts.map((a) => `<li>${h(a)}</li>`).join('')}</ul></div>${d.unackedAlerts ? '<div class="notice-banner-actions"><button class="btn" data-act="ack">I have dealt with this</button></div>' : ''}</div>` : ''}
-      <div class="order-head"><h2>${h(o.id)}</h2>${orderBadge(o.status, o.review)}<span class="muted small">Placed ${h(day(o.created_at))}</span></div>
+      <div class="order-head"><h2>${h(o.id)}</h2>${orderStatus(o)}<span class="muted small">Placed ${h(day(o.created_at))}</span></div>
       <div class="order-grid"><div>
       ${d.items.length ? `<div class="card"><div class="card-head"><h3>Items</h3></div><div class="card-body"><table class="table"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead><tbody>
         ${d.items.map((i) => `<tr><td>${h(i.title)}<small class="muted"> ${h(i.sku || '')}${i.hsn ? ` · HSN ${h(i.hsn)}` : ''}${i.gst_rate !== null && i.gst_rate !== undefined ? ` · GST ${h(i.gst_rate)}%` : ''}</small></td><td class="num">${h(i.qty)}</td><td class="num">${i.unit_price_paise === null ? '<span class="muted">agree on the call</span>' : h(rs(i.unit_price_paise * i.qty))}</td></tr>`).join('')}
@@ -134,7 +156,7 @@
         ${d.refundNote ? `<p class="muted small">${h(d.refundNote)}</p>` : ''}</div></div>`}
       ${o.review ? '' : `<div class="card"><div class="card-head"><h3>${d.items.length ? 'Dispatch' : 'Next step'}</h3></div><div class="card-body">
         <p>${o.courier ? `Courier <strong>${h(o.courier)}</strong> · tracking <strong>${h(o.tracking_number)}</strong>` : `<span class="muted">${d.items.length ? 'Not shipped yet.' : 'Hand the equipment over from <a href="#rentals">Rentals</a>.'}</span>`}</p>
-        <div class="toolbar-row">${o.nextStatus ? `<button class="btn btn-primary" data-act="next" data-to="${h(o.nextStatus)}">Mark as ${h(ORDER_LABEL[o.nextStatus].toLowerCase())}</button>` : ''}
+        <div class="toolbar-row">${o.nextStatus ? `<button class="btn btn-primary" data-act="${h(o.nextStatus)}">Mark as ${h(ORDER_LABEL[o.nextStatus].toLowerCase())}</button>` : ''}
         ${canCancel ? '<button class="btn" data-act="cancel">Cancel order</button>' : ''}</div></div></div>`}
       <div class="card"><div class="card-head"><h3>Invoice and notes</h3></div><div class="card-body">
         <div class="field"><label for="inv">Invoice number</label><div class="field-row"><input class="input" id="inv" data-inv maxlength="40" value="${h(o.invoice_number || '')}"><button class="btn" data-act="invoice">Save</button></div></div>
@@ -146,10 +168,17 @@
       if (!moves.length) return '<p class="muted">Nothing yet.</p>';
       return `<table class="table"><thead><tr><th>When</th><th>Product</th><th class="num">Change</th><th>Why</th></tr></thead><tbody>${moves.map((m) => `<tr><td class="small">${h(day(m.created_at))}</td><td>${h(m.title || m.product_id)}</td><td class="num">${m.change > 0 ? '+' : ''}${h(m.change)}</td><td class="small">${h(m.admin_note || { order_hold: 'Ordered', order_confirm: 'Ordered', order_cancelled: 'Order cancelled' }[m.reason] || String(m.reason).replace(/_/g, ' '))}${m.order_id ? ` · <a href="#order/${encodeURIComponent(m.order_id)}">${h(m.order_id)}</a>` : ''}</td></tr>`).join('')}</tbody></table>`;
     },
+    /** Stages of an order with how many wait in each; pressing one filters the list. */
+    stages: (list) => list.map((s) => `<button type="button" class="act-cell" data-stage="${h(s.key)}" aria-pressed="false"><span class="act-label"><span>${h(STAGE[s.key][0])}</span></span><span class="act-value"><strong>${h(s.n)}</strong></span><small class="muted">${s.n && STAGE[s.key][1] ? `${STAGE[s.key][1]} ${h(day(s.oldest).split(' ').slice(0, 2).join(' '))}` : '&nbsp;'}</small></button>`).join(''),
+    useRows(uses) {
+      const people = new Set(uses.map((u) => u.buyer_phone)).size; const sum = (k) => uses.reduce((n, u) => n + u[k], 0);
+      return `<p class="muted">${h(some(people, 'customer'))}. ${h(rs(sum('off_paise')))} taken off orders that came to ${h(rs(sum('spent_paise')))} after it. Cancelled orders are not counted.</p>
+        <div class="dt">${window.AdminTable.html(COLS.uses, uses)}</div>`;
+    },
     rentalDetail(d) {
       const r = d.rental;
       const row = (k, v) => (v === null || v === undefined || v === '' ? '' : `<tr><th scope="row">${h(k)}</th><td>${h(v)}</td></tr>`);
-      return `<table class="table"><tbody>${row('Equipment', r.product_title)}${row('Customer', `${r.buyer_name} ${r.buyer_phone}`)}${row('Dates', `${dayOnly(r.from_date)} to ${dayOnly(r.to_date)}`)}${row('Units', r.qty)}
+      return `<table class="table"><tbody><tr><th scope="row">Status</th><td>${rentStatus(r)}</td></tr>${row('Equipment', r.product_title)}${row('Customer', `${r.buyer_name} ${r.buyer_phone}`)}${row('Dates', `${dayOnly(r.from_date)} to ${dayOnly(r.to_date)}`)}${row('Units', r.qty)}
         ${row('Order', r.order_id)}${row('Address', [r.address_line1, r.address_line2, `${r.city || ''} ${r.pincode || ''}`.trim()].filter(Boolean).join(', '))}${row('Rent', rs(r.rent_paise))}${r.discount_paise ? row(`Discount: ${r.offer_label}`, `-${rs(r.discount_paise)}`) + row('Rent to collect', rs(r.rent_paise - r.discount_paise)) : ''}${row('Deposit', r.deposit_paise === null ? 'Agree on the call' : rs(r.deposit_paise))}${row('ID checked', r.id_type ? `${String(r.id_type).replace(/_/g, ' ')} ending ${r.id_last4}` : '')}
         ${row('Condition at handover', r.handover_condition)}${row('Condition at return', r.return_condition)}${row('Returned on', r.returned_on ? dayOnly(r.returned_on) : '')}
         ${r.status === 'returned' ? `${row('Late fee', rs(r.late_fee_paise))}${row('Damage', rs(r.damage_paise))}${row('Deposit to give back', rs(r.depositToReturnPaise))}${r.extraDuePaise ? row('Extra owed by customer', rs(r.extraDuePaise)) : ''}` : ''}</tbody></table>`;
@@ -278,18 +307,30 @@
   /* Orders */
   views.orders = async (el, [first = '']) => {
     setHeader('Orders', '<button class="btn" data-export>Export for accountant</button>');
-    el.innerHTML = '<div data-action></div><div data-list></div>';
+    el.innerHTML = '<div data-action></div><div class="act-strip order-stages" role="group" aria-label="Orders by stage" data-stages></div><div data-list></div>';
+    const strip = $('[data-stages]', el);
+    const done = () => table.load().catch(toastError);
     const table = window.AdminTable.mount($('[data-list]', el), {
       noun: ['order', 'orders'], columns: COLS.orders, server: true, name: (o) => `order ${o.id}`, open: (o) => { location.hash = `order/${encodeURIComponent(o.id)}`; },
       load: async ({ q, filters, page, sort, dir }) => {
         const d = (await api('GET', `shop-orders?${new URLSearchParams({ status: filters.status, q, page, sort, dir })}`)).data;
+        strip.innerHTML = R.stages(d.stages);
+        $$('[data-stage]', strip).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.stage === filters.status)));
         if (page === 1) $('[data-action]', el).innerHTML = R.needsAction(d.needsAction);
         return { rows: d.orders, total: d.total, pageSize: d.pageSize };
       },
+      actions: { status: (o, btn) => window.AdminTable.menu(btn, orderMenu(o), (act) => orderAction(o.id, act, { btn, done })) },
       search: { placeholder: 'Order, name or phone', label: 'Search orders' },
-      filters: [{ key: 'status', label: 'Status', value: first === 'review' ? 'review' : '', options: [['', 'All orders'], ['review', 'Needs approval'], ...Object.entries(ORDER_LABEL).filter(([k]) => k !== 'placed')] }],
+      filters: [{ key: 'status', label: 'Status', value: Object.hasOwn(STAGE, first) || Object.hasOwn(ORDER_LABEL, first) ? first : '', options: [['', 'All orders'], ['review', 'Needs approval'], ['to_pack', 'To pack'], ['unpaid', 'Not paid yet'], ...Object.entries(ORDER_LABEL).filter(([k]) => k !== 'placed')] }],
       empty: ({ filtered }) => (filtered ? empty('No orders match') : `<div class="empty">${icon('orders')}<h3>No orders yet</h3><p>Orders from the website appear here, and wait for you to approve them.</p></div>`),
     });
+    // A stage sets the filter below it, and pressing it again shows every order
+    strip.onclick = (e) => {
+      const b = e.target.closest('[data-stage]'); if (!b) return;
+      const f = $('[data-filter="status"]', el);
+      f.value = b.getAttribute('aria-pressed') === 'true' ? '' : b.dataset.stage;
+      f.dispatchEvent(new Event('change', { bubbles: true }));
+    };
     await table.load();
     $('[data-export]').onclick = () => {
       const today = new Date().toISOString().slice(0, 10);
@@ -301,56 +342,71 @@
     };
   };
 
+  /** One step for an order, from the list or from its page. `d` is the order in full when it is already there; `done` redraws. */
+  async function orderAction(id, act, { btn, done, d }) {
+    try { if (!d) d = (await busy(btn, () => api('GET', `shop-orders?id=${encodeURIComponent(id)}`))).data; } catch (err) { toastError(err); return; }
+    const b = btn;
+    const post = (body, msg) => async () => { await api('POST', 'shop-orders', { id, ...body }); toast(msg); window.dispatchEvent(new Event('medico:counts')); await done(); };
+    const from = d.order.status;
+    if (act === 'shipped') {
+      const m = modal({ title: 'Mark as shipped', body: `${from === 'delivered' ? '' : '<p class="muted">The customer gets an email with these details, if they gave an email address.</p>'}<div class="field"><label for="c-c">Courier</label><input class="input" id="c-c" data-courier maxlength="80" value="${h(d.order.courier || '')}"></div><div class="field"><label for="c-t">Tracking number</label><input class="input" id="c-t" data-track maxlength="80" value="${h(d.order.tracking_number || '')}"></div>`, foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Mark shipped</button>' });
+      $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => { await post({ action: 'status', to: act, from, courier: val(m.el, '[data-courier]'), trackingNumber: val(m.el, '[data-track]') }, 'Marked as shipped')(); m.close(true); });
+      return;
+    }
+    if (['approved', 'packed', 'delivered'].includes(act)) { await run(b, post({ action: 'status', to: act, from }, `Marked as ${act}`)); return; }
+    if (act === 'pay') {
+      const owed = d.order.total_paise + d.rentals.filter((r) => r.status !== 'cancelled').reduce((n, r) => n + rentDue(r), 0);
+      const m = modal({ title: 'Record payment', body: `<p>To collect: <strong>${h(rs(owed))}</strong></p><div class="field"><label for="pay-via">How did they pay?</label><select class="select" id="pay-via" data-via><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank transfer</option><option value="card">Card</option></select></div>`, foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Record as paid</button>' });
+      $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => { await post({ action: 'pay', via: val(m.el, '[data-via]') }, 'Payment recorded')(); m.close(true); });
+      return;
+    }
+    if (act === 'approve' && from === 'paid') { await run(b, post({ action: 'approve' }, 'Order approved')); return; }
+    if (act === 'decline') {
+      const paid = d.order.status === 'paid';
+      const m = modal({ title: 'Decline this order', body: `<p class="muted">Held items go back into stock and its rentals are cancelled.${paid ? ' The order then waits as Refund due: pay the money back in the Razorpay dashboard.' : ''}</p><div class="field"><label for="d-why">Reason (the customer sees this)</label><input class="input" id="d-why" data-why maxlength="200" placeholder="Such as: out of stock, or we could not reach you"></div>`,
+        foot: '<button class="btn" data-close>Back</button><button class="btn btn-danger" data-ok>Decline order</button>' });
+      $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => { await post({ action: 'cancel', reason: val(m.el, '[data-why]') }, 'Order declined')(); m.close(true); });
+      return;
+    }
+    if (act === 'approve') {
+      const open = d.items.filter((i) => i.unit_price_paise === null);
+      const deposits = d.rentals.filter((r) => r.status === 'requested' && r.deposit_paise === null);
+      const m = modal({ title: `Approve order ${d.order.id}`, body: `<p class="muted">Do this after the call.${d.rentals.length ? ' It also books the rental dates.' : ''}</p>${deposits.map((r) => `<div class="field"><label for="dep-${h(r.id)}">Refundable deposit for ${h(r.title)} (₹)</label><input class="input" id="dep-${h(r.id)}" data-deposit="${h(r.id)}" type="number" min="0" step="0.01" inputmode="decimal"><span class="hint">Type 0 for none.</span></div>`).join('')}${open.map((i) => `<div class="field"><label for="p-${h(i.id)}">Price of one ${h(i.title)} (₹, GST included)</label><input class="input" id="p-${h(i.id)}" data-price="${h(i.id)}" type="number" min="1" step="0.01" inputmode="decimal"></div>`).join('')}
+        <div class="field"><label for="c-del">Delivery charge (₹)</label><input class="input" id="c-del" data-del type="number" min="0" step="0.01" inputmode="decimal" value="${d.deliveryOpen ? '' : h(d.order.delivery_paise / 100)}"><span class="hint">Type 0 for free delivery.</span></div>`,
+      foot: '<button class="btn" data-close>Not yet</button><button class="btn btn-primary" data-ok>Approve order</button>' });
+      $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => {
+        if (val(m.el, '[data-del]') === '') throw new Error('Type the delivery charge you agreed. Use 0 for free delivery.');
+        await post({ action: 'approve', deposits: Object.fromEntries($$('[data-deposit]', m.el).map((x) => [x.dataset.deposit, x.value])), delivery: val(m.el, '[data-del]'), prices: Object.fromEntries($$('[data-price]', m.el).map((x) => [x.dataset.price, x.value])) }, 'Order approved')();
+        m.close(true);
+      });
+      return;
+    }
+    if (act === 'cancel' && d.order.status !== 'pending_payment') { if (await confirmBox('Cancel this order?', `Counted items go back into stock and rentals not handed over yet are cancelled.${!d.order.to_confirm ? ' The order then waits as Refund due: pay the money back in the Razorpay dashboard.' : d.order.paid_at ? ' It is marked refunded: give the customer the money back yourself.' : ''}`, { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
+    if (act === 'cancel') { if (await confirmBox('Cancel this unpaid order?', 'Razorpay is checked first. If a payment exists the order is marked paid instead.', { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
+  }
+
   views.order = async (el, [id]) => {
     setHeader('<span class="crumb">Orders /</span> Order');
     const load = async () => { const d = (await api('GET', `shop-orders?id=${encodeURIComponent(id)}`)).data; el.innerHTML = R.orderDetail(d); return d; };
     let d = await load();
-    const post = (body, msg) => async () => { await api('POST', 'shop-orders', { id, ...body }); toast(msg); window.dispatchEvent(new Event('medico:counts')); d = await load(); };
+    const done = async () => { d = await load(); };
+    const post = (body, msg) => async () => { await api('POST', 'shop-orders', { id, ...body }); toast(msg); window.dispatchEvent(new Event('medico:counts')); await done(); };
     el.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-act]'); if (!b) return;
       const act = b.dataset.act;
-      if (act === 'next') {
-        const to = b.dataset.to;
-        if (to === 'shipped') {
-          const m = modal({ title: 'Mark as shipped', body: '<div class="field"><label for="c-c">Courier</label><input class="input" id="c-c" data-courier maxlength="80"></div><div class="field"><label for="c-t">Tracking number</label><input class="input" id="c-t" data-track maxlength="80"></div>', foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>Mark shipped</button>' });
-          $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => { await post({ action: 'status', to, courier: val(m.el, '[data-courier]'), trackingNumber: val(m.el, '[data-track]') }, 'Marked as shipped')(); m.close(true); });
-        } else await run(b, post({ action: 'status', to }, `Marked as ${to}`)).catch(() => {});
-        return;
-      }
-      if (act === 'approve' && d.order.status === 'paid') return run(b, post({ action: 'approve' }, 'Order approved'));
-      if (act === 'decline') {
-        const paid = d.order.status === 'paid';
-        const m = modal({ title: 'Decline this order', body: `<p class="muted">Held items go back into stock and its rentals are cancelled.${paid ? ' The order then waits as Refund due: pay the money back in the Razorpay dashboard.' : ''}</p><div class="field"><label for="d-why">Reason (the customer sees this)</label><input class="input" id="d-why" data-why maxlength="200" placeholder="Such as: out of stock, or we could not reach you"></div>`,
-          foot: '<button class="btn" data-close>Back</button><button class="btn btn-danger" data-ok>Decline order</button>' });
-        $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => { await post({ action: 'cancel', reason: val(m.el, '[data-why]') }, 'Order declined')(); m.close(true); });
-        return;
-      }
-      if (act === 'approve') {
-        const open = d.items.filter((i) => i.unit_price_paise === null);
-        const deposits = d.rentals.filter((r) => r.status === 'requested' && r.deposit_paise === null);
-        const m = modal({ title: `Approve order ${d.order.id}`, body: `<p class="muted">Do this after the call.${d.rentals.length ? ' It also books the rental dates.' : ''}</p>${deposits.map((r) => `<div class="field"><label for="dep-${h(r.id)}">Refundable deposit for ${h(r.title)} (₹)</label><input class="input" id="dep-${h(r.id)}" data-deposit="${h(r.id)}" type="number" min="0" step="0.01" inputmode="decimal"><span class="hint">Type 0 for none.</span></div>`).join('')}${open.map((i) => `<div class="field"><label for="p-${h(i.id)}">Price of one ${h(i.title)} (₹, GST included)</label><input class="input" id="p-${h(i.id)}" data-price="${h(i.id)}" type="number" min="1" step="0.01" inputmode="decimal"></div>`).join('')}
-          <div class="field"><label for="c-del">Delivery charge (₹)</label><input class="input" id="c-del" data-del type="number" min="0" step="0.01" inputmode="decimal" value="${d.deliveryOpen ? '' : h(d.order.delivery_paise / 100)}"><span class="hint">Type 0 for free delivery.</span></div>`,
-        foot: '<button class="btn" data-close>Not yet</button><button class="btn btn-primary" data-ok>Approve order</button>' });
-        $('[data-ok]', m.el).onclick = (ev) => run(ev.currentTarget, async () => {
-          if (val(m.el, '[data-del]') === '') throw new Error('Type the delivery charge you agreed. Use 0 for free delivery.');
-          await post({ action: 'approve', deposits: Object.fromEntries($$('[data-deposit]', m.el).map((x) => [x.dataset.deposit, x.value])), delivery: val(m.el, '[data-del]'), prices: Object.fromEntries($$('[data-price]', m.el).map((x) => [x.dataset.price, x.value])) }, 'Order approved')();
-          m.close(true);
-        });
-        return;
-      }
+      if (act === 'status') return window.AdminTable.menu(b, orderMenu(d.order), (to) => orderAction(id, to, { btn: b, done, d }));
       if (act === 'pay') return run(b, post({ action: 'pay', via: val(el, '[data-via]') }, 'Payment recorded'));
-      if (act === 'cancel' && d.order.status !== 'pending_payment') { if (await confirmBox('Cancel this order?', `Counted items go back into stock and rentals not handed over yet are cancelled.${!d.order.to_confirm ? ' The order then waits as Refund due: pay the money back in the Razorpay dashboard.' : d.order.paid_at ? ' It is marked refunded: give the customer the money back yourself.' : ''}`, { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
-      if (act === 'cancel') { if (await confirmBox('Cancel this unpaid order?', 'Razorpay is checked first. If a payment exists the order is marked paid instead.', { ok: 'Cancel order', danger: true })) await run(b, post({ action: 'cancel' }, 'Order cancelled')); return; }
       if (act === 'invoice') return run(b, post({ action: 'invoice', invoiceNumber: val(el, '[data-inv]') }, 'Invoice number saved'));
       if (act === 'note') return run(b, post({ action: 'note', note: val(el, '[data-note]') }, 'Note added'));
       if (act === 'ack') return run(b, post({ action: 'ack' }, 'Marked as dealt with'));
+      return orderAction(id, act, { btn: b, done, d });
     });
   };
 
   /* Rentals */
   views.rentals = async (el, [tab = 'list']) => {
     setHeader('Rentals', tab === 'equipment' ? '<button class="btn btn-primary" data-add>Add equipment</button>' : '');
-    el.innerHTML = `${tabs([['list', 'Requests'], ['equipment', 'Equipment'], ['calendar', 'Calendar']], tab)}<div data-body>${skeletonRows(4)}</div>`;
+    el.innerHTML = `${tabs([['list', 'Requests'], ['equipment', 'Equipment'], ['calendar', 'Calendar']], tab === 'due' ? 'list' : tab)}<div data-body>${skeletonRows(4)}</div>`;
     $$('[data-tab]', el).forEach((b) => { b.onclick = () => { location.hash = `rentals/${b.dataset.tab}`; }; });
     const body = $('[data-body]', el);
     if (tab === 'equipment') {
@@ -362,6 +418,10 @@
         load: async () => { all = (await api('GET', 'shop-products')).data.products; return all.filter(listed); },
         search: { placeholder: 'Search equipment', label: 'Search equipment', text: (p) => `${p.title} ${p.category || ''}` },
         open: (p) => equipmentDialog(p, load),
+        actions: { status: (p, btn) => window.AdminTable.menu(btn, [['on', 'Online booking', true], ['off', 'Ask to rent', false]].map(([act, label, is]) => ({ act, label, on: is === (p.rental_enabled && !p.rental_missing.length) })), (act) => {
+          if (act === 'on' && p.rental_missing.length) { equipmentDialog(p, load); toast(`Booking needs ${p.rental_missing.map((x) => x.text).join(', ')}`); return; }
+          run(btn, async () => { await api('PUT', 'products', { id: p.id, rental_enabled: act === 'on' }); toast(act === 'on' ? 'Customers can book it online' : 'Customers now ask to rent it'); }, load);
+        }) },
       });
       const load = () => table.load().catch(toastError);
       await table.load();
@@ -381,8 +441,9 @@
     const table = window.AdminTable.mount(body, {
       noun: ['request', 'requests'], columns: COLS.rentals, server: true, name: (r) => r.product_title,
       load: async ({ q, filters, page, sort, dir }) => { const d = (await api('GET', `shop-rentals?${new URLSearchParams({ status: filters.status, q, page, sort, dir })}`)).data; return { rows: d.rentals, total: d.total, pageSize: d.pageSize }; },
+      actions: { status: (r, btn) => window.AdminTable.menu(btn, rentMenu(r), (act) => rentalAction(r, act, btn, () => table.load().catch(toastError))) },
       search: { placeholder: 'Customer or equipment', label: 'Search rentals' },
-      filters: [{ key: 'status', label: 'Status', options: [['', 'All requests'], ...Object.entries(RENT_LABEL)] }],
+      filters: [{ key: 'status', label: 'Status', value: tab === 'due' ? 'due' : '', options: [['', 'All requests'], ['due', 'Due back or late'], ...Object.entries(RENT_LABEL)] }],
       open: (r) => rentalDialog(r.id, () => table.load().catch(toastError)).catch(toastError),
       empty: ({ filtered }) => (filtered ? empty('No rentals match') : `<div class="empty">${icon('rentals')}<h3>No rental requests yet</h3><p>Bookings from the Rental page appear here.</p></div>`),
     });
@@ -406,6 +467,16 @@
     };
   }
 
+  const REOPEN = { returned: 'The return details and its fees are cleared.', out: 'The ID and handover details are cleared, so you fill them in again.', confirmed: 'Its dates become free for others until you confirm again.', cancelled: 'It waits for you to confirm it again.' };
+  /** One choice from a rental's status menu. A step that needs details opens the form for it. */
+  async function rentalAction(r, act, btn, done) {
+    if (['confirm', 'handover', 'return'].includes(act)) { rentalDialog(r.id, done).catch(toastError); return; }
+    const yes = act === 'cancel' ? await confirmBox('Cancel this booking?', 'Its dates become free for others.', { ok: 'Cancel booking', danger: true })
+      : await confirmBox(`${RENT_MOVES[r.status].find(([k]) => k === 'undo')[1]}?`, REOPEN[r.status], { ok: 'Change status' });
+    if (yes) await run(btn, async () => { await api('POST', 'shop-rentals', { id: r.id, action: act, from: r.status }); toast('Rental updated'); window.dispatchEvent(new Event('medico:counts')); });
+    if (yes) done();
+  }
+
   async function rentalDialog(id, done) {
     const d = (await api('GET', `shop-rentals?id=${encodeURIComponent(id)}`)).data;
     const r = d.rental;
@@ -421,6 +492,11 @@
     const main = { requested: ['confirm', 'Confirm booking'], confirmed: ['handover', 'Hand over'], out: ['return', 'Record return'] }[r.status];
     const m = modal({ title: `Rental ${r.product_title || ''}`, wide: true, body: `${R.rentalDetail(d)}${forms[r.status] || ''}`,
       foot: `<button class="btn" data-close>Close</button>${['requested', 'confirmed'].includes(r.status) ? '<button class="btn" data-do="cancel">Cancel booking</button>' : ''}${main ? `<button class="btn btn-primary" data-do="${main[0]}">${main[1]}</button>` : ''}` });
+    const field = $('.field .input, .field .textarea, .field .select', m.el);
+    $('[data-act="status"]', m.el).onclick = (e) => window.AdminTable.menu(e.currentTarget, rentMenu(r), (act) => {
+      if (['confirm', 'handover', 'return'].includes(act)) { if (act === 'confirm' && !field) $('[data-do="confirm"]', m.el).click(); else field.focus(); return; } // its form is already below
+      m.close(true); rentalAction(r, act, null, done);
+    });
     m.el.addEventListener('click', (e) => {
       const b = e.target.closest('[data-do]'); if (!b) return;
       const action = b.dataset.do;
@@ -428,7 +504,7 @@
       if (action === 'confirm' && r.deposit_paise === null) body.deposit = val(m.el, '[data-deposit]');
       if (action === 'handover') Object.assign(body, { idType: val(m.el, '[data-idtype]'), idLast4: val(m.el, '[data-last4]'), condition: val(m.el, '[data-cond]') });
       if (action === 'return') Object.assign(body, { condition: val(m.el, '[data-cond]'), returnedOn: val(m.el, '[data-on]') || undefined, lateFee: val(m.el, '[data-late]'), damage: val(m.el, '[data-damage]') });
-      run(b, async () => { await api('POST', 'shop-rentals', body); m.close(true); toast('Rental updated'); }, done);
+      run(b, async () => { await api('POST', 'shop-rentals', body); m.close(true); toast('Rental updated'); window.dispatchEvent(new Event('medico:counts')); }, done);
     });
   }
 
@@ -441,19 +517,40 @@
       load: async () => (await api('GET', 'shop-offers')).data.offers,
       search: { placeholder: 'Name or code', label: 'Search offers', text: (o) => `${o.name} ${o.code || ''}` },
       filters: [{ key: 'state', label: 'Status', options: [['', 'All offers'], ...Object.entries(OFFER_STATE).map(([k, [l]]) => [k, l])], test: (o, v) => o.state === v }],
-      open: (o) => offerDialog(o, load),
+      open: (o) => offerDialog(o, load), actions: { uses: usesDialog, status: (o, btn) => offerMenu(o, btn, load) },
     });
     const load = () => table.load().catch(toastError);
     await table.load();
     $('[data-add]').onclick = () => offerDialog(null, load);
   };
 
+  async function usesDialog(o) {
+    try {
+      const { uses } = (await api('GET', `shop-offers?id=${o.id}`)).data;
+      modal({ title: `Who used ${o.code || o.name}`, wide: true, body: uses.length ? R.useRows(uses) : empty('Nobody has used it yet'), foot: '<button class="btn" data-close>Close</button>' });
+    } catch (err) { toastError(err); }
+  }
+  /** On or off. An offer past its last day or used up stays closed when switched on, so that choice opens the form instead. */
+  function offerMenu(o, btn, done) {
+    const [label] = OFFER_STATE[o.state]; const shut = ['ended', 'used_up'].includes(o.state);
+    const items = o.state === 'off' ? [{ act: 'on', label: 'Switch on' }, { act: 'now', label, on: true }]
+      : [{ act: 'now', label, on: true }, ...(shut ? [{ act: 'edit', label: 'Change dates or limit' }] : []), { act: 'off', label: 'Switch off' }];
+    window.AdminTable.menu(btn, items, (act) => {
+      if (act === 'edit') { offerDialog(o, done); return; }
+      run(btn, async () => {
+        await api('PATCH', 'shop-offers', { id: o.id, active: act === 'on' });
+        const now = act === 'on' ? (await api('GET', 'shop-offers')).data.offers.find((x) => x.id === o.id) : null;
+        toast(!now ? 'Offer switched off' : { ended: 'Switched on, but its last day has passed. Change the dates to make it live.', used_up: 'Switched on, but every use is taken. Raise the limit to make it live.', scheduled: 'Switched on. It starts on its first day.' }[now.state] || 'Offer is live');
+      }, done);
+    });
+  }
+
   function offerDialog(offer, done) {
     const o = offer || { kind: 'percent', applies_to: 'both', active: true, show_strip: true };
     const f = (k, label, hint = '', type = 'text', extra = '') => `<div class="field" data-wrap="${k}"><label for="o-${k}">${h(label)}</label><input class="input" id="o-${k}" data-k="${k}" type="${type}" value="${h(o[k] ?? '')}" ${extra}>${hint ? `<span class="hint">${h(hint)}</span>` : ''}</div>`;
     const pick = (k, label, opts) => `<div class="field"><label for="o-${k}">${h(label)}</label><select class="select" id="o-${k}" data-k="${k}">${opts.map(([v, t]) => `<option value="${v}"${o[k] === v ? ' selected' : ''}>${h(t)}</option>`).join('')}</select></div>`;
     const num = 'min="0" step="0.01" inputmode="decimal"';
-    const m = modal({ title: offer ? 'Edit offer' : 'New offer', wide: true, body: `
+    const m = modal({ title: offer ? 'Edit offer' : 'New offer', wide: true, body: `${offer ? `<div class="order-head">${badge(...OFFER_STATE[o.state])}<span class="muted small">Used ${h(o.uses)}${o.usage_limit ? ` of ${h(o.usage_limit)}` : ''} times</span>${o.uses ? '<button type="button" class="btn btn-sm" data-uses>See who used it</button>' : ''}</div>` : ''}
       <div class="grid-2">${f('name', 'Name customers see', 'Such as "Winter offer".', 'text', 'maxlength="60"')}${f('code', 'Code (optional)', 'Leave empty and the discount applies by itself.', 'text', 'maxlength="20" autocomplete="off" style="text-transform:uppercase"')}</div>
       <div class="grid-3">${pick('applies_to', 'For', [['both', 'Products and rentals'], ['sale', 'Products only'], ['rental', 'Rentals only']])}${pick('kind', 'Discount type', [['percent', 'Percentage'], ['fixed', 'Fixed amount']])}${f('value', 'Percent off', '', 'number', num)}</div>
       <div class="grid-3">${f('starts_on', 'First day (optional)', '', 'date', 'data-range="offer"')}${f('ends_on', 'Last day (optional)', 'Runs until midnight that day.', 'date', 'data-range="offer"')}${f('usage_limit', 'Total uses (optional)', 'Empty means no limit.', 'number', 'min="1" step="1" inputmode="numeric"')}</div>
@@ -468,6 +565,7 @@
       $('[data-wrap="max_discount"]', m.el).hidden = !pc;
     };
     sync(); $('[data-k="kind"]', m.el).onchange = sync;
+    const who = $('[data-uses]', m.el); if (who) who.onclick = () => { m.close(true); usesDialog(offer); };
     $('[data-ok]', m.el).onclick = (e) => run(e.currentTarget, async () => {
       const body = { id: offer ? offer.id : null };
       $$('[data-k]', m.el).forEach((i) => { body[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.value; });

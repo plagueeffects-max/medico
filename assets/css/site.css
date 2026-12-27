@@ -1489,6 +1489,17 @@ ul, ol { list-style: none; }
 .fine .field-hint { font-size: 13px; line-height: 1.5; color: var(--muted); }
 .fine .field-hint a { font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 
+/* Offers: easy to see, never ticked for the visitor, and no form waits for it */
+.offer-tick { display: flex; align-items: center; gap: 14px; margin: 2px 0 14px; padding: 14px 16px; border: 1px solid transparent; border-radius: 14px; background: var(--ok-tint); cursor: pointer; transition: border-color 0.2s var(--ease); }
+.offer-tick:hover, .offer-tick:has(input:checked) { border-color: var(--ok); }
+.offer-tick input { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--ok); cursor: pointer; }
+.offer-tick:has(input:focus-visible) { outline: 2px solid var(--ok); outline-offset: 2px; }
+.offer-tick strong { display: block; font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--ink); }
+.offer-tick small { font-size: 13px; color: #475569; }
+.offer-ask { width: 100%; padding: 16px; border-radius: 16px; background: var(--ok-tint); font-size: 14.5px; line-height: 1.5; color: var(--ink); }
+.offer-ask[hidden], .offer-ask .btn[hidden] { display: none; }
+.offer-ask .btn { margin-top: 12px; }
+
 /* Enquiry: two short steps, contact details first */
 .enquiry .enquiry-step[data-step="form"]:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
 .enquiry-progress { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 48px 26px 0; }

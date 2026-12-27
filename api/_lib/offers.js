@@ -187,6 +187,34 @@ async function saveOffer(b, actor) {
   }
 }
 
+/** On or off only. The new version makes a checkout that is open with the old offer ask for its price again. */
+async function switchOffer(b, actor) {
+  if (typeof b.active !== 'boolean') throw fail(400, 'bad_offer', 'Choose on or off.');
+  const rows = await query(
+    `WITH s AS (UPDATE medico_offers SET active = $2, version = version + 1, updated_at = now() WHERE id = $1 RETURNING id),
+      a AS (INSERT INTO medico_admin_audit (actor, action, target_type, target_id, detail) SELECT $3, 'offer_switch', 'offer', id::text, jsonb_build_object('active', $2::boolean) FROM s)
+     SELECT id FROM s`, [Number(b.id) || 0, b.active, str(actor, 200) || 'unknown']);
+  if (!rows.length) throw fail(404, 'not_found', 'Offer not found.');
+  return { active: b.active };
+}
+
+/** Who used an offer, on what and for how much. Counts the same orders and rentals as used(), so the list is as long as the number shown. */
+async function offerUses(id) {
+  const rows = await query(
+    `SELECT 'order' AS kind, x.id, x.created_at, x.status, x.paid_at, x.buyer_name, x.buyer_phone, concat_ws(', ', i.what, r.what) AS what,
+            (x.discount_paise + COALESCE(r.off, 0))::float8 AS off_paise, (x.total_paise + COALESCE(r.rent, 0))::float8 AS spent_paise
+       FROM medico_orders x
+       LEFT JOIN LATERAL (SELECT string_agg(title || CASE WHEN qty > 1 THEN ' × ' || qty ELSE '' END, ', ' ORDER BY id) AS what FROM medico_order_items WHERE order_id = x.id) i ON TRUE
+       LEFT JOIN LATERAL (SELECT string_agg(COALESCE(p.title, 'Equipment') || ' (rental)', ', ' ORDER BY q.id) AS what, sum(q.discount_paise) AS off, sum(q.rent_paise - q.discount_paise) AS rent
+                            FROM medico_rental_requests q LEFT JOIN medico_products p ON p.id = q.product_id WHERE q.order_id = x.id AND q.status <> 'cancelled') r ON TRUE
+      WHERE x.offer_id = $1 AND x.status NOT IN ('cancelled','expired') AND (i.what IS NOT NULL OR r.what IS NOT NULL)
+     UNION ALL
+     SELECT 'rental', y.id, y.created_at, y.status, NULL, y.buyer_name, y.buyer_phone, COALESCE(p.title, 'Equipment') || ' (rental)', y.discount_paise::float8, (y.rent_paise - y.discount_paise)::float8
+       FROM medico_rental_requests y LEFT JOIN medico_products p ON p.id = y.product_id WHERE y.offer_id = $1 AND y.status <> 'cancelled'
+      ORDER BY created_at DESC LIMIT 500`, [Number(id) || 0]);
+  return { uses: rows };
+}
+
 /** Only an offer nobody has used can be deleted; a used one is switched off, so old orders keep their reason. */
 async function deleteOffer(id, actor) {
   const rows = await query(
@@ -198,4 +226,4 @@ async function deleteOffer(id, actor) {
   return { deleted: true };
 }
 
-module.exports = { pickOffer, baseOf, publicOffer, labelOf, shareOut, guard, discountOf, describe, stripOffer, listOffers, saveOffer, deleteOffer };
+module.exports = { pickOffer, baseOf, publicOffer, labelOf, shareOut, guard, discountOf, describe, stripOffer, listOffers, saveOffer, switchOffer, offerUses, deleteOffer };

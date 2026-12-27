@@ -61,10 +61,11 @@ async function test(name, fn) {
 const COOKIE = `medico_admin=${auth.createToken(process.env.ADMIN_EMAIL)}`;
 function mockRes() { return { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, getHeader(k) { return this.headers[k.toLowerCase()]; }, end(b) { this.body = b; } }; }
 /** One admin request through api/admin.js. `login: false` sends no session. */
+let calls = 0; // a new visitor every 100 requests, so the per-minute limit does not stop the run
 async function call(method, route, body, { login = true, qs = '', cookie = COOKIE } = {}) {
   const raw = body === undefined ? '' : JSON.stringify(body);
   const req = Readable.from(raw ? [Buffer.from(raw)] : []);
-  Object.assign(req, { method, url: `/api/admin/${route}${qs}`, headers: { 'user-agent': 'Mozilla/5.0 test', 'content-type': 'application/json', host: 'x.test', ...(login ? { cookie } : {}) } });
+  Object.assign(req, { method, url: `/api/admin/${route}${qs}`, headers: { 'user-agent': 'Mozilla/5.0 test', 'content-type': 'application/json', host: 'x.test', 'x-forwarded-for': `10.9.0.${Math.floor(calls++ / 100)}`, ...(login ? { cookie } : {}) } });
   const res = mockRes();
   await admin(req, res);
   const json = /json/.test(res.headers['content-type'] || '') ? JSON.parse(res.body || '{}') : null;
@@ -312,6 +313,30 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.strictEqual((await auditRows('order_status')).filter((a) => a.target_id === o.id).length, 3);
   });
 
+  await test('status menu: any step forward or back from the status on screen; a stale page, an unapproved order and a closed order are refused', async () => {
+    await prod('mv-a', { stock: 9, sale: true });
+    const o = await paidOrder('mv-a');
+    const go = (to, from, more = {}) => call('POST', 'shop-orders', { id: o.id, action: 'status', to, from, ...more });
+    const now = async () => (await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${o.id}` }))).order;
+    assert.deepStrictEqual((await now()).moves, ['packed', 'shipped', 'delivered', 'cancel']);
+    await okData(go('delivered', 'paid'));
+    await rejected(go('packed', 'paid'), 409, /now "delivered"/);
+    assert.deepStrictEqual((await now()).moves, ['approved', 'packed', 'shipped']);
+    await rejected(go('shipped', 'delivered'), 400, /courier/i);
+    await okData(go('shipped', 'delivered', { courier: 'DTDC', trackingNumber: 'T9' }));
+    await okData(go('approved', 'shipped'));
+    assert.strictEqual((await now()).status, 'paid');
+    for (const [to, from] of [['refunded', 'paid'], ['cancelled', 'paid'], ['paid', 'paid'], ['packed', 'placed'], ['packed', 'packed'], ['packed', null]]) await rejected(go(to, from), 400);
+    assert.strictEqual((await row('mv-a')).stock_qty, 8, 'moving between steps never touches stock');
+    const raw = await paidOrder('mv-a', { approve: false });
+    await rejected(call('POST', 'shop-orders', { id: raw.id, action: 'status', to: 'delivered', from: 'paid' }), 409, /Approve/);
+    const { orders: list, stages } = await okData(call('GET', 'shop-orders'));
+    assert.deepStrictEqual(list.find((x) => x.id === raw.id).moves, ['approve', 'decline']);
+    for (const s of stages) assert.strictEqual((await okData(call('GET', 'shop-orders', undefined, { qs: `?status=${s.key}` }))).total, s.n, s.key);
+    await db.query(`UPDATE medico_orders SET status = 'refunded' WHERE id = $1`, [raw.id]);
+    await rejected(call('POST', 'shop-orders', { id: raw.id, action: 'status', to: 'packed', from: 'refunded' }), 400);
+    assert.deepStrictEqual((await okData(call('GET', 'shop-orders', undefined, { qs: `?id=${raw.id}` }))).order.moves, []);
+  });
   await test('two staff clicking the same step at once: one wins, the step is not repeated', async () => {
     const o = await paidOrder('o-1');
     const rs = await Promise.all([1, 2, 3].map(() => call('POST', 'shop-orders', { id: o.id, action: 'status', to: 'packed' })));
@@ -591,6 +616,15 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     const al = JSON.stringify(await db.query(`SELECT * FROM medico_admin_audit WHERE target_type = 'rental'`));
     assert.ok(!al.includes('1234') && !al.includes('Rent Buyer') && !al.includes('9811122233'));
     assert.ok((await auditRows('rental_handover')).length === 1);
+    const undo = (from) => call('POST', 'shop-rentals', { id: 'rf-1', action: 'undo', from });
+    await rejected(undo('out'), 409, /now "returned"/); await rejected(undo('requested'), 400); await rejected(undo('constructor'), 400);
+    for (const [from, to] of [['returned', 'out'], ['out', 'confirmed'], ['confirmed', 'requested']]) assert.strictEqual((await okData(undo(from))).status, to);
+    const b = (await okData(call('GET', 'shop-rentals', undefined, { qs: '?id=rf-1' }))).rental;
+    assert.deepStrictEqual([b.status, b.id_last4, b.returned_on, b.late_fee_paise], ['requested', null, null, 0]);
+    await okData(call('POST', 'shop-rentals', { id: 'rf-1', action: 'cancel' })); await okData(undo('cancelled'));
+    const shut = await pendingOrder('mv-a'); await db.query(`UPDATE medico_orders SET status = 'cancelled' WHERE id = $1`, [shut.orderId]);
+    await db.query(`UPDATE medico_rental_requests SET status = 'cancelled', order_id = $1 WHERE id = 'rf-1'`, [shut.orderId]);
+    await rejected(undo('cancelled'), 409, /order this rental belongs to/);
   });
 
   await test('confirming goes through confirmRental: no overbooking, even for two staff at once', async () => {
@@ -702,6 +736,24 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
       await rejected(call('POST', 'shop-offers', { ...good, code: 'OTHER', ...bad }), 400);
     }
     await rejected(call('POST', 'shop-offers', good), 409);
+    await okData(call('PATCH', 'shop-offers', { id, active: false }));
+    const { state: offState, summary, ...off } = await find(); const { state: s0, summary: s1, ...was } = o;
+    assert.strictEqual(offState, 'off'); assert.deepStrictEqual(off, { ...was, active: false, on_strip: false }, 'the switch changes nothing else');
+    await okData(call('PATCH', 'shop-offers', { id, active: true })); assert.strictEqual((await find()).state, 'live');
+    await rejected(call('PATCH', 'shop-offers', { id, active: 'yes' }), 400); await rejected(call('PATCH', 'shop-offers', { id: 999999, active: true }), 404);
+    // Who used it: an order with an item, an order with only a rental, a rental on its own. Cancelled ones do not count
+    const ord = async (tok, st, off) => (await db.query(`INSERT INTO medico_orders (token_hash, buyer_name, buyer_phone, address_line1, city, state, pincode, subtotal_paise, total_paise, discount_paise, offer_id, status) VALUES ($1,'Coupon Buyer','+919419012345','a','c','s','190008',1000,$2::int,$3::int,$4,$5) RETURNING id`, [tok, 1000 - off, off, id, st]))[0].id;
+    const item = (oid) => db.query(`INSERT INTO medico_order_items (order_id, product_id, title, unit_price_paise, qty) VALUES ($1,'x','Mask',500,2)`, [oid]);
+    const rent = (oid, st, direct) => db.query(`INSERT INTO medico_rental_requests (product_id, from_date, to_date, buyer_name, buyer_phone, rent_paise, discount_paise, deposit_paise, order_id, offer_id, status) VALUES ('x', now(), now(), 'R', '1', 900, 90, 0, $1, $2, $3)`, [oid, direct ? id : null, st]);
+    const [u1, u2, u3, u4] = [await ord('u1', 'paid', 100), await ord('u2', 'confirmed', 0), await ord('u3', 'cancelled', 100), await ord('u4', 'confirmed', 0)];
+    await item(u1); await item(u3); await rent(u2, 'confirmed'); await rent(u4, 'cancelled'); await rent(null, 'requested', true); await rent(null, 'cancelled', true);
+    const { uses } = await okData(call('GET', 'shop-offers', undefined, { qs: `?id=${id}` }));
+    assert.strictEqual(uses.length, (await find()).uses); assert.strictEqual(uses.length, 3);
+    const [a1, a2, a3] = [uses.find((u) => u.id === u1), uses.find((u) => u.id === u2), uses.find((u) => u.kind === 'rental')];
+    assert.deepStrictEqual([a1.what, a1.off_paise, a1.spent_paise, a1.buyer_phone], ['Mask × 2', 100, 900, '+919419012345']);
+    assert.ok(/\(rental\)$/.test(a2.what)); assert.strictEqual(a2.off_paise, 90); assert.strictEqual(a3.off_paise, 90);
+    await db.query('DELETE FROM medico_rental_requests WHERE offer_id = $1 OR order_id = ANY($2)', [id, [u1, u2, u3, u4]]);
+    await db.query('DELETE FROM medico_order_items WHERE order_id = ANY($1)', [[u1, u2, u3, u4]]); await db.query('DELETE FROM medico_orders WHERE id = ANY($1)', [[u1, u2, u3, u4]]);
     await okData(call('PUT', 'shop-offers', { ...good, id, value: '15', active: false }));
     o = await find(); assert.strictEqual(o.state, 'off'); assert.strictEqual(Number(o.value), 15);
     assert.strictEqual((await auditRows('offer_edit')).length, 1);
@@ -722,6 +774,25 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.strictEqual((await okData(call('GET', 'shop-offers'))).offers.find((o) => o.id === id).on_strip, true);
     await okData(call('DELETE', 'shop-offers', undefined, { qs: `?id=${id}` }));
   });
+  await test('overview follow-ups: money to collect, rentals due back, refunds owed, old enquiries, best sellers', async () => {
+    const get = async () => (await okData(call('GET', 'overview'))).follow;
+    const a = await get();
+    await prod('fu-a', { title: 'Follow Up Bed' });
+    const day = (n) => new Date(Date.now() + (5.5 * 3600 + n * 86400) * 1000).toISOString().slice(0, 10);
+    const ord = async (tok, st, conf, paid, qty, age = 0) => { const [{ id }] = await db.query(`INSERT INTO medico_orders (token_hash, buyer_name, buyer_phone, address_line1, city, state, pincode, subtotal_paise, total_paise, status, to_confirm, paid_at, created_at) VALUES ($1,'F','+919419012345','a','c','s','190008',10000,10000,$2,$3,$4,now() - make_interval(days => $5)) RETURNING id`, [tok, st, conf, paid ? new Date() : null, age]); await db.query(`INSERT INTO medico_order_items (order_id, product_id, title, unit_price_paise, qty) VALUES ($1,'fu-a','Follow Up Bed',100,$2)`, [id, qty]); return id; };
+    const ids = [await ord('fu1', 'confirmed', true, false, 500), await ord('fu2', 'placed', true, false, 9000), await ord('fu3', 'refund_due', false, true, 9000), await ord('fu4', 'delivered', true, true, 9000, 40)];
+    await db.query(`INSERT INTO medico_payments (order_id, razorpay_payment_id, amount_paise, status, refunded_paise) VALUES ($1, 'pay_fu3', 10000, 'captured', 4000)`, [ids[2]]);
+    const rent = (st, to, oid) => db.query(`INSERT INTO medico_rental_requests (product_id, from_date, to_date, buyer_name, buyer_phone, rent_paise, deposit_paise, status, order_id) VALUES ('fu-a', '2020-01-01', $2, 'Follow', '1', 2000, 500, $1, $3)`, [st, to, oid || null]);
+    await rent('out', day(-1)); await rent('out', day(0)); await rent('out', day(1)); await rent('returned', day(-1)); await rent('confirmed', day(2), ids[0]);
+    await db.query(`INSERT INTO medico_inquiries (name, phone, status, created_at) VALUES ('Follow','1','new', now() - interval '25 hours'), ('Follow','1','new', now() - interval '20 hours'), ('Follow','1','handled', now() - interval '9 days'), ('Follow','1','partial', now() - interval '9 days')`);
+    const b = await get(); const up = (k) => b[k] - a[k];
+    assert.deepStrictEqual(['unpaid_n', 'unpaid_paise', 'rent_late', 'rent_today', 'refund_n', 'refund_paise', 'enquiry_n'].map(up), [1, 12500, 1, 1, 1, 6000, 1]);
+    assert.deepStrictEqual([b.best[0].id, b.best[0].qty, b.best[0].paise], ['fu-a', 500, 50000]);
+    assert.strictEqual((await okData(call('GET', 'shop-rentals', undefined, { qs: '?status=due&q=Follow' }))).total, 2);
+    await db.query(`DELETE FROM medico_rental_requests WHERE product_id = 'fu-a'`); await db.query('DELETE FROM medico_payments WHERE order_id = ANY($1)', [ids]); await db.query('DELETE FROM medico_order_items WHERE order_id = ANY($1)', [ids]);
+    await db.query('DELETE FROM medico_orders WHERE id = ANY($1)', [ids]); await db.query(`DELETE FROM medico_inquiries WHERE name = 'Follow'`); await db.query(`DELETE FROM medico_products WHERE id = 'fu-a'`);
+  });
+
   await test('overview charts: days, weeks and months in India time, refunds off, only good input', async () => {
     const { stats, periodOf } = require('../api/_lib/stats');
     assert.deepStrictEqual(periodOf('week', '2026-03-01'), ['2026-02-23', '2026-03-02']); // a Sunday

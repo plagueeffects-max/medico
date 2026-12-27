@@ -87,6 +87,28 @@ const P = { partial: true, draft: id('a'), phone: '+91 94190 00001', page: '/sho
   assert.deepStrictEqual(seen, [...Array(10).fill(200), 429]);
   assert.strictEqual((await post({ name: 'Real One', phone: '9419000003' }, '10.0.0.2')).status, 200);
 
+  // Offers: only a clear yes counts, from a sent form or an order, one line per number, and stop means stop everywhere
+  await db.query('DELETE FROM medico_inquiries');
+  const list = async () => (await admin('GET', 'agreed')).json.data.map((x) => `${x.phone} ${x.source}`);
+  const send1 = (n, extra) => post({ name: 'Offer Test', phone: `941900110${n}`, draft: id(String(n)), ...extra }, `10.1.0.${n}`);
+  await send1(1, {}); await send1(2, { offers: 'yes' }); await send1(3, { offers: true });
+  await post({ ...P, draft: id('4'), phone: '9419001104', offers: 'yes' }, '10.1.0.4');
+  assert.deepStrictEqual(await list(), ['+919419001102 Enquiry form']);
+  assert.strictEqual((await post({ only: true, offers: 'yes', draft: id('4') })).status, 400); // unfinished
+  assert.strictEqual((await post({ only: true, offers: 'yes', draft: 'nope' })).status, 400);
+  assert.strictEqual((await post({ only: true, offers: 'yes', draft: id('1') })).status, 200);
+  assert.strictEqual((await list()).length, 2);
+  await send1(2, {}); // sending again with the box empty is not a "stop"
+  assert.strictEqual((await list()).length, 2);
+  for (const [t, ph, yes] of [['a', '+919419001102', true], ['b', '+919419001105', true], ['c', '+919419001106', false]]) await db.query(`INSERT INTO medico_orders (token_hash, buyer_name, buyer_phone, address_line1, city, state, pincode, subtotal_paise, total_paise, marketing_consent) VALUES ($1,'Buyer',$2,'a','c','s','190008',1,1,$3)`, [t, ph, yes]);
+  assert.strictEqual((await list()).length, 3);
+  assert.strictEqual((await admin('DELETE', 'agreed?phone=%2B919419001102')).status, 200);
+  assert.deepStrictEqual((await list()).sort(), ['+919419001101 Enquiry form', '+919419001105 Checkout']);
+  const [log] = await db.query(`SELECT actor, action, target_id FROM medico_admin_audit ORDER BY id DESC LIMIT 1`);
+  assert.deepStrictEqual([log.actor, log.action, log.target_id], ['staff@example.test', 'offers_stop', '…1102']);
+  assert.strictEqual((await admin('DELETE', 'agreed?phone=x')).status, 400);
+  assert.strictEqual((await call(adminApi, 'GET', '/api/admin/agreed')).status, 401);
+
   await db.close();
   console.log('enquiry tests ok');
 })().catch((err) => { console.error(err); process.exit(1); });

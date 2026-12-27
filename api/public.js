@@ -84,6 +84,11 @@ async function inquiry(req, res) {
   // Honeypot: bots fill every field. Pretend it worked, store nothing.
   if (str(body.website)) return send(res, 200, { success: true });
   if (body.partial) return partial(req, res, body);
+  // "Yes, send me offers" on the thank-you step: only for the enquiry this browser has just sent
+  if (body.only) {
+    const done = body.offers === 'yes' ? await query(`UPDATE medico_inquiries SET offers_at = COALESCE(offers_at, now()) WHERE id = $1 AND status <> 'partial' AND created_at > now() - interval '1 hour' RETURNING id`, [draftId(body)]) : [];
+    return done.length ? send(res, 200, { success: true }) : send(res, 400, { success: false, message: 'Not saved.' });
+  }
   const { error, data } = validateInquiry(body);
   if (error) return send(res, 400, { success: false, message: error });
   const ip = ipHash(req);
@@ -91,11 +96,11 @@ async function inquiry(req, res) {
   if (n >= 5) return send(res, 429, { success: false, message: 'Too many requests. Please call or WhatsApp us instead.' });
   await query(
     // Finishing a form turns its unfinished row into a new enquiry, whatever staff did with it meanwhile
-    `INSERT INTO medico_inquiries (id, name, phone, email, organisation, interest, message, page, ip_hash, user_agent)
-     VALUES (COALESCE($10::varchar, md5(random()::text || clock_timestamp()::text)),$1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,$9)
-     ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, phone = EXCLUDED.phone, email = EXCLUDED.email, organisation = EXCLUDED.organisation, interest = EXCLUDED.interest,
+    `INSERT INTO medico_inquiries (id, name, phone, email, organisation, interest, message, page, ip_hash, user_agent, offers_at)
+     VALUES (COALESCE($10::varchar, md5(random()::text || clock_timestamp()::text)),$1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,$9,CASE WHEN $11::boolean THEN now() END)
+     ON CONFLICT (id) DO UPDATE SET offers_at = COALESCE(EXCLUDED.offers_at, medico_inquiries.offers_at), name = EXCLUDED.name, phone = EXCLUDED.phone, email = EXCLUDED.email, organisation = EXCLUDED.organisation, interest = EXCLUDED.interest,
        message = EXCLUDED.message, page = EXCLUDED.page, status = 'new', handled_at = NULL, created_at = now()`,
-    [data.name, data.phone, data.email, data.organisation, data.interest, data.message, data.page, ip, str(req.headers['user-agent'], 300), draftId(body)]
+    [data.name, data.phone, data.email, data.organisation, data.interest, data.message, data.page, ip, str(req.headers['user-agent'], 300), draftId(body), body.offers === 'yes']
   );
   return send(res, 200, { success: true });
 }

@@ -9,6 +9,7 @@
     writer: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
     bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
     products: '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+    agreed: '<path d="M4 5h16v11H9l-5 4z"/><path d="M9 10.5l2 2 4-4"/>',
     numbers: '<path d="M7 3h10v18H7z"/><path d="M11 18h2"/>',
     inquiries: '<path d="M4 4h16v12H7l-3 3z"/><path d="M8 9h8M8 12h5"/>',
     media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
@@ -228,7 +229,7 @@
   /* ---------------- Shell, routing ---------------- */
   const NAV = [
     ['overview', 'Overview'],
-    ['orders', 'Orders', 1], ['rentals', 'Rentals'], ['inquiries', 'Enquiries'], ['numbers', 'Unverified numbers'],
+    ['orders', 'Orders', 1], ['rentals', 'Rentals'], ['inquiries', 'Enquiries'], ['numbers', 'Unverified numbers'], ['agreed', 'Agreed to offers'],
     ['products', 'Products', 1], ['stock', 'Inventory'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'],
     ['articles', 'Articles', 1], ['writer', 'AI writer'], ['media', 'Pictures'], ['copy', 'Site text'],
     ['shopsettings', 'Shop settings', 1], ['settings', 'Settings'],
@@ -383,10 +384,9 @@
   const skeletonRows = (n = 6) => `<div class="skel-list" aria-label="Loading">${Array.from({ length: n }, (_, i) => `<div class="skel-row"><div class="skel" style="width:44px;height:32px"></div><div style="flex:1;display:grid;gap:8px"><div class="skel" style="width:${45 + ((i * 17) % 40)}%"></div><div class="skel" style="width:30%;height:10px"></div></div></div>`).join('')}</div>`;
   const emptyState = (iconName, title, text, actionHtml = '') => `<div class="empty">${icon(iconName)}<h3>${h(title)}</h3><p>${h(text)}</p>${actionHtml ? `<div class="empty-actions">${actionHtml}</div>` : ''}</div>`;
   /** Plain-word status chips for an article: Live / Scheduled / Draft, plus Needs review. */
-  const statusBadge = (p) => {
-    const main = p.status === 'published'
-      ? (p.published_at && new Date(p.published_at) > new Date() ? '<span class="chip">Scheduled</span>' : '<span class="chip chip-solid">Live</span>')
-      : '<span class="chip">Draft</span>';
+  const statusBadge = (p, menu = false) => {
+    const [label, tone] = p.status !== 'published' ? ['Draft', ''] : p.published_at && new Date(p.published_at) > new Date() ? ['Scheduled', ''] : ['Live', 'chip-solid'];
+    const main = window.AdminTable.status(label, tone, p.title || 'this article', menu, 'chip');
     const review = (p.ai_generated && !p.reviewed_at) || p.has_markers ? '<span class="chip chip-review">Needs review</span>' : '';
     return main + review;
   };
@@ -587,10 +587,21 @@
     if (d.inquiries_new) todos.push({ icon: 'inquiries', tone: 'red', title: plural(d.inquiries_new, 'new enquiry', 'new enquiries'), text: 'Call or WhatsApp them back.', href: '#inquiries' });
     if (waiting) todos.push({ icon: 'articles', tone: 'blue', title: `${plural(waiting, 'article')} to review`, text: 'Read the draft, then publish.', href: '#articles/review' });
 
+    const f = d.follow; const none = 'Nothing waiting';
+    const money = (paise) => rupees(Math.round(paise / 100));
+    const follow = [
+      { label: 'Money to collect', value: money(f.unpaid_paise), text: f.unpaid_n ? `from ${plural(f.unpaid_n, 'order')} not paid yet` : none, href: '#orders/unpaid' },
+      { label: 'Rentals due back', value: f.rent_late + f.rent_today, text: [f.rent_late ? `${f.rent_late} late` : '', f.rent_today ? `${f.rent_today} due today` : ''].filter(Boolean).join(', ') || none, href: '#rentals/due', late: f.rent_late },
+      { label: 'Refunds you owe', value: money(f.refund_paise), text: f.refund_n ? `for ${plural(f.refund_n, 'order')}` : none, href: '#orders/refund_due', late: f.refund_n },
+      { label: 'Enquiries waiting', value: f.enquiry_n, text: f.enquiry_n ? `over a day, since ${dateText(new Date(+new Date(f.enquiry_oldest) + 5.5 * 36e5).toISOString(), { day: 'numeric', month: 'short' })}` : none, href: '#inquiries/new', late: f.enquiry_n },
+    ];
+    const month = new Date().toLocaleDateString('en-IN', { month: 'long', timeZone: 'Asia/Kolkata' });
     el.innerHTML = `
       <div class="page-intro"><h2>${greet}</h2><p>${todos.length ? 'Waiting for you' : 'Nothing is waiting for you.'}</p></div>
       ${todos.length ? `<ul class="todo-list">${todos.map((t) => `<li><a class="tone-${t.tone}" href="${t.href}">${icon(t.icon)}<div><strong>${h(t.title)}</strong> <span>${h(t.text)}</span></div>${icon('chevronRight')}</a></li>`).join('')}</ul>` : ''}
+      <nav class="act-strip follow" aria-label="Money and follow-ups">${follow.map((x) => `<a class="act-cell${x.late ? ' is-late' : ''}" href="${x.href}"><span class="act-label"><span>${x.label}</span></span><span class="act-value"><strong>${h(x.value)}</strong></span><small class="muted">${h(x.text)}</small></a>`).join('')}</nav>
       <section class="card activity" data-activity></section>
+      <section class="card best"><div class="card-head"><h3>Best sellers in ${h(month)}</h3></div>${f.best.length ? `<ol>${f.best.map((p, i) => `<li><a href="#product/${encodeURIComponent(p.id)}"><span class="best-n">${i + 1}</span>${p.main_image ? `<img class="thumb" src="${h(p.main_image)}" alt="" loading="lazy">` : '<span class="thumb"></span>'}<strong>${h(p.title)}</strong><span class="best-sum">${h(p.qty)} sold<small>${h(money(p.paise))}</small></span></a></li>`).join('')}</ol>` : '<p class="muted">Nothing sold yet this month. Approved and paid orders count here.</p>'}</section>
       <div class="facts">
         <a href="#products"><strong>${d.products_live}</strong><span>${d.products_total - d.products_live ? `products shown, ${d.products_total - d.products_live} hidden` : 'products shown'}</span></a>
         <a href="#articles/live"><strong>${d.posts_live}</strong><span>articles live${d.posts_month ? `, ${d.posts_month} this month` : ''}</span></a>
@@ -615,13 +626,14 @@
       <div data-list></div>`;
     $$('[data-f]', el).forEach((b) => { b.onclick = () => { location.hash = `inquiries/${b.dataset.f}`; }; });
     const STATUS = { new: ['New', 'badge-amber'], partial: ['Unverified', 'badge-ghost'], handled: ['Handled', 'badge-emerald'], archived: ['Archived', 'badge-ghost'] };
-    const chip = (i) => `<span class="badge ${(STATUS[i.status] || [])[1] || ''}">${h((STATUS[i.status] || [i.status])[0])}</span>`;
+    const chip = (i) => window.AdminTable.status(...(STATUS[i.status] || [i.status, '']), i.name);
+    const statuses = (i) => Object.entries(STATUS).filter(([k]) => k !== 'partial' || i.status === k).map(([act, [label]]) => ({ act, label, on: act === i.status }));
     const first = (name) => String(name || '').trim().slice(0, 1).toUpperCase();
     const contact = (i, text) => `${i.phone ? `<a class="btn${text ? '' : ' btn-sm btn-icon'}" href="tel:${h(i.phone)}"${text ? '' : ' data-tip="Call"'} aria-label="Call ${h(i.name)}">${icon('phone')}${text ? 'Call' : ''}</a>` : ''}${waLink(i.phone, i.name) ? `<a class="btn${text ? '' : ' btn-sm btn-icon'}" href="${h(waLink(i.phone, i.name))}" target="_blank" rel="noopener"${text ? '' : ' data-tip="WhatsApp"'} aria-label="WhatsApp ${h(i.name)}">${icon('whatsapp')}${text ? 'WhatsApp' : ''}</a>` : ''}`;
     const COLS = [
       { key: 'name', label: 'From', title: true, cls: 'title-cell', sort: (i) => i.name, html: (i) => `<div class="dt-who"><span class="dt-face" aria-hidden="true">${h(first(i.name))}</span><div><button type="button" class="row-title" data-open>${h(i.name)}</button><small>${h(i.phone || i.email || '')}</small></div></div>` },
       { key: 'message', label: 'Message', cls: 'dt-wide', html: (i) => `${i.interest ? `<strong>${h(i.interest)}</strong>` : ''}<span class="dt-clip">${h(i.message || (i.interest ? '' : i.status === 'partial' ? `Stopped at ${i.page || 'the form'}` : 'No message'))}</span>${i.notes ? `<small>Your note: ${h(i.notes)}</small>` : ''}` },
-      ...(filter === 'all' ? [{ key: 'status', label: 'Status', html: chip }] : []),
+      { key: 'status', label: 'Status', html: chip },
       { key: 'at', label: 'Received', cls: 'small', sort: (i) => Date.parse(i.created_at), first: 'desc', text: (i) => ago(i.created_at) },
       { key: 'do', cls: 'actions', html: (i) => `${contact(i)}${['new', 'partial'].includes(i.status) ? '<button type="button" class="btn btn-sm" data-act="handled">Mark handled</button>' : '<button type="button" class="btn btn-sm" data-act="new">Move to new</button>'}<button type="button" class="btn btn-sm btn-icon btn-ghost" data-more data-tip="More" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${h(i.name)}">${icon('more')}</button>` },
     ];
@@ -650,7 +662,7 @@
       try { await api('DELETE', `inquiries?id=${encodeURIComponent(i.id)}`); toast('Enquiry deleted'); } catch (err) { toastError(err); }
       recount(); await reload();
     };
-    const actions = { handled: (i, b) => setStatus([i], 'handled', b), new: (i, b) => setStatus([i], 'new', b), archived: (i, b) => setStatus([i], 'archived', b), note, delete: remove };
+    const actions = { handled: (i, b) => setStatus([i], 'handled', b), new: (i, b) => setStatus([i], 'new', b), archived: (i, b) => setStatus([i], 'archived', b), status: (i, b) => window.AdminTable.menu(b, statuses(i), (to) => setStatus([i], to, b)), note, delete: remove };
     const more = (i) => [{ act: 'note', label: i.notes ? 'Edit note' : 'Add note', icon: 'edit' }, ...(i.status === 'archived' ? [] : [{ act: 'archived', label: 'Archive', icon: 'archive' }]), { act: 'delete', label: 'Delete', icon: 'trash', danger: true }];
     const openOne = (i) => {
       const m = modal({ title: i.name, body: `<div class="enquiry">
@@ -660,6 +672,7 @@
           ${i.notes ? `<div class="enquiry-note"><strong>Your note:</strong> ${h(i.notes)}</div>` : ''}
           <div class="enquiry-actions">${contact(i, true)}${more(i).map((x) => `<button type="button" class="btn btn-ghost${x.danger ? ' btn-danger' : ''}" data-go="${x.act}">${icon(x.icon)}${h(x.label)}</button>`).join('')}</div></div>`,
       foot: `<button class="btn" data-close>Close</button><button class="btn btn-primary" data-go="${['new', 'partial'].includes(i.status) ? 'handled' : 'new'}">${['new', 'partial'].includes(i.status) ? 'Mark as handled' : 'Move back to new'}</button>` });
+      $('[data-act="status"]', m.el).onclick = (e) => window.AdminTable.menu(e.currentTarget, statuses(i), (to) => { m.close(null); setStatus([i], to); });
       $$('[data-go]', m.el).forEach((b) => { b.onclick = () => { m.close(null); actions[b.dataset.go](i); }; });
     };
     const table = window.AdminTable.mount($('[data-list]', el), {
@@ -677,6 +690,35 @@
   };
 
   views.numbers = (el) => views.inquiries(el, ['partial']);
+
+  /* ---------------- Agreed to offers ---------------- */
+  views.agreed = async (el) => {
+    setHeader('Agreed to offers');
+    el.innerHTML = `<p class="page-lead">People who ticked the offers box in a form or at checkout. You may send them offers on WhatsApp. When someone asks you to stop, remove them here the same day.</p><div data-list></div>`;
+    const copy = async (rows) => {
+      const text = rows.map((r) => r.phone).join('\n');
+      try { await navigator.clipboard.writeText(text); toast(`${plural(rows.length, 'number')} copied`); } catch { prompt('Copy these numbers', text); }
+    };
+    const remove = async (r) => {
+      if (!(await confirmBox('Stop offers for this person?', `<strong>${h(r.name)}</strong> leaves this list. Their enquiries and orders stay. They can agree again later.`, { ok: 'Stop offers', danger: true }))) return;
+      try { await api('DELETE', `agreed?phone=${encodeURIComponent(r.phone)}`); toast('Removed from offers'); } catch (err) { toastError(err); }
+      await table.load().catch(toastError);
+    };
+    const table = window.AdminTable.mount($('[data-list]', el), {
+      noun: ['person', 'people'], name: (r) => r.name, actions: { remove },
+      columns: [
+        { key: 'name', label: 'Name', title: true, cls: 'title-cell', sort: (r) => r.name, html: (r) => `<strong>${h(r.name)}</strong><br><small>${h(r.phone)}</small>` },
+        { key: 'source', label: 'Agreed in', sort: (r) => r.source, text: (r) => r.source },
+        { key: 'at', label: 'Agreed on', cls: 'small', sort: (r) => Date.parse(r.agreed_at), first: 'desc', text: (r) => fmtDate(r.agreed_at, true) },
+        { key: 'do', cls: 'actions', html: (r) => `<a class="btn btn-sm btn-icon" href="${h(waLink(r.phone, r.name, 'with an offer for you'))}" target="_blank" rel="noopener" data-tip="WhatsApp" aria-label="WhatsApp ${h(r.name)}">${icon('whatsapp')}</a><button type="button" class="btn btn-sm" data-act="remove">Stop offers</button>` },
+      ],
+      load: async () => (await api('GET', 'agreed')).data,
+      search: { placeholder: 'Name or number', label: 'Search people', text: (r) => `${r.name} ${r.phone}` },
+      bulk: [{ act: 'copy', label: 'Copy numbers' }], onBulk: (act, rows) => copy(rows),
+      empty: ({ filtered }) => (filtered ? emptyState('search', 'No matches', 'Try a different name or number.') : emptyState('agreed', 'Nobody has agreed yet', 'When someone ticks the offers box in a form or at checkout, they show up here.')),
+    });
+    await table.load();
+  };
 
   /* ---------------- Pictures ---------------- */
   views.media = async (el) => {

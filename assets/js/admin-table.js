@@ -55,17 +55,17 @@
   }
   const dropMenu = () => { if (menu) menu.hidePopover(); };
   function openMenu(btn, items, run) {
-    dropTip();
+    once(); dropTip();
     if (closed.btn === btn && performance.now() - closed.at < 250) return; // the press on the button has just closed it
     const icon = window.Admin.icon;
     menu = Object.assign(document.createElement('div'), { className: 'dt-menu', popover: 'auto' });
     const mine = menu;
     menu.setAttribute('role', 'menu');
-    menu.innerHTML = items.map((i) => `<button type="button" role="menuitem" class="${i.danger ? 'is-danger' : ''}" data-item="${h(i.act)}">${icon(i.icon)}<span>${h(i.label)}</span></button>`).join('');
-    document.body.append(menu); menu.showPopover();
-    const { r, w, up } = place(menu, btn);
-    menu.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
-    menu.style.transformOrigin = up ? 'bottom right' : 'top right';
+    menu.innerHTML = items.map((i) => `<button type="button" role="menuitem" class="${i.danger ? 'is-danger' : ''}"${i.on ? ' aria-current="true"' : ''} data-item="${h(i.act)}">${i.icon ? icon(i.icon) : ''}<span>${h(i.label)}</span>${i.on ? icon('check') : ''}</button>`).join('');
+    (btn.closest('dialog') || document.body).append(menu); menu.showPopover(); // outside an open dialog nothing can be pressed
+    const { r, w, up } = place(menu, btn); const left = btn.classList.contains('dt-status');
+    menu.style.left = `${Math.max(8, Math.min(left ? r.left : r.right - w, innerWidth - w - 8))}px`;
+    menu.style.transformOrigin = `${up ? 'bottom' : 'top'} ${left ? 'left' : 'right'}`;
     btn.setAttribute('aria-expanded', 'true');
     // beforetoggle runs during the press itself; toggle comes later, sometimes after the click
     menu.addEventListener('beforetoggle', (e) => { if (e.newState !== 'closed') return; btn.setAttribute('aria-expanded', 'false'); closed = { btn, at: performance.now() }; if (menu === mine) menu = null; });
@@ -77,7 +77,7 @@
       if (to !== undefined) { e.preventDefault(); list[(to + list.length) % list.length].focus(); }
       if (e.key === 'Tab') dropMenu();
     });
-    menu.addEventListener('click', (e) => { const b = e.target.closest('[data-item]'); if (!b) return; dropMenu(); btn.focus({ preventScroll: true }); run(b.dataset.item); });
+    menu.addEventListener('click', (e) => { const b = e.target.closest('[data-item]'); if (!b) return; dropMenu(); btn.focus({ preventScroll: true }); if (!b.hasAttribute('aria-current')) run(b.dataset.item); });
     list[0].focus({ preventScroll: true });
   }
   function once() {
@@ -91,6 +91,11 @@
     document.addEventListener('focusin', (e) => { const b = at(e); if (b && b.matches(':focus-visible')) showTip(b); else dropTip(); });
     document.addEventListener('pointerdown', dropTip);
   }
+
+  /** A status that is also a button: press it and the statuses it can change to open. Nothing to change to: a plain badge. */
+  const status = (label, tone, name, can = true, kind = 'badge') => (can
+    ? `<button type="button" class="${kind} ${tone} dt-status" data-act="status" aria-haspopup="menu" aria-expanded="false" aria-label="Status of ${h(name)}: ${h(label)}. Change it">${h(label)}${CHEVRON}</button>`
+    : `<span class="${kind} ${tone}">${h(label)}</span>`);
 
   const DENSITY = 'medico_table_rows';
   const compact = () => { try { return localStorage.getItem(DENSITY) === 'compact'; } catch { return false; } };
@@ -224,5 +229,5 @@
     };
   }
 
-  window.AdminTable = { html, mount, sorted, pageList };
+  window.AdminTable = { menu: openMenu, status, html, mount, sorted, pageList };
 })();
