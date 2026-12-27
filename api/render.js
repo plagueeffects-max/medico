@@ -173,7 +173,7 @@ async function renderProduct(ed, id) {
     extra: ld({
       '@type': 'Product', name: p.title, description: plainText(p.description), image: [image], url,
       category: p.category, ...(p.brand ? { brand: { '@type': 'Brand', name: p.brand } } : {}), ...(p.sku ? { sku: p.sku } : {}),
-      ...(p.price > 0 ? { offers: { '@type': 'Offer', url, price: p.price, priceCurrency: 'INR', ...(row.stock_qty === null ? {} : { availability: `https://schema.org/${row.stock_qty > 0 ? 'InStock' : 'OutOfStock'}` }) } } : {}),
+      ...(p.price > 0 ? { offers: { '@type': 'Offer', url, price: p.price, priceCurrency: 'INR', ...(p.stock !== 'Out of Stock' && row.stock_qty === null ? {} : { availability: `https://schema.org/${p.stock === 'Out of Stock' ? 'OutOfStock' : 'InStock'}` }) } } : {}),
     }) + breadcrumb([['Home', '/'], ['Products', '/shop'], [p.category, `/shop/${catSlug(p.category)}`], [p.title, `/product/${encodeURIComponent(p.id)}`]]),
   });
   ed.attrs(ed.$('#product'), { hidden: null });

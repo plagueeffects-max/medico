@@ -19,6 +19,7 @@ const { saveDraft, saveImproved, startRun, endRun, recentTitles, uniqueSlug, BUD
 const { freshNews } = require('./_lib/ai/news');
 const { catalogueFacts } = require('./_lib/ai/facts');
 const shop = require('./_lib/shop-admin');
+const { SOLD_OUT_SQL } = require('./_lib/shop');
 const offers = require('./_lib/offers');
 const { stats: statsOf } = require('./_lib/stats');
 const { searchCovers, saveCover } = require('./_lib/ai/images');
@@ -88,7 +89,8 @@ const me = (req, res, q, user) => ok(res, { email: user.sub, ai: aiConfigured() 
 
 /* ---------------- overview ---------------- */
 async function overview(req, res) {
-  const [c] = await query(`SELECT
+  // All at once: one after another, each question would wait for the one before it
+  const [[c], [lastRun = null], review, inquiries, follow] = await Promise.all([query(`SELECT
       (SELECT count(*)::int FROM medico_orders o WHERE ${shop.IN_REVIEW}) AS orders_new,
       (SELECT count(*)::int FROM medico_orders o WHERE status IN ('paid','confirmed') AND NOT ${shop.IN_REVIEW} AND EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)) AS orders_to_pack,
       (SELECT count(*)::int FROM medico_products WHERE is_visible AND stock_qty = 0) AS stock_out,
@@ -104,11 +106,12 @@ async function overview(req, res) {
       (SELECT count(*)::int FROM medico_products) AS products_total,
       (SELECT count(*)::int FROM medico_media) AS pictures,
       (SELECT COALESCE(sum(bytes), 0)::bigint FROM medico_media) AS picture_bytes,
-      (SELECT count(*)::int FROM medico_site_copy) AS copy_overrides`);
-  const lastRun = (await query(`SELECT r.*, p.slug, p.title FROM medico_blog_runs r LEFT JOIN medico_blog_posts p ON p.id = r.post_id ORDER BY r.created_at DESC LIMIT 1`))[0] || null;
-  const review = await query(`SELECT id, title, status, created_at, ai_generated FROM medico_blog_posts WHERE status = 'draft' OR (ai_generated AND reviewed_at IS NULL) ORDER BY created_at DESC LIMIT 6`);
-  const inquiries = await query(`SELECT id, name, phone, interest, status, created_at FROM medico_inquiries WHERE status <> 'partial' ORDER BY created_at DESC LIMIT 5`);
-  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, follow: await shop.followUps(), ai: aiConfigured() });
+      (SELECT count(*)::int FROM medico_site_copy) AS copy_overrides`),
+    query(`SELECT r.*, p.slug, p.title FROM medico_blog_runs r LEFT JOIN medico_blog_posts p ON p.id = r.post_id ORDER BY r.created_at DESC LIMIT 1`),
+    query(`SELECT id, title, status, created_at, ai_generated FROM medico_blog_posts WHERE status = 'draft' OR (ai_generated AND reviewed_at IS NULL) ORDER BY created_at DESC LIMIT 6`),
+    query(`SELECT id, name, phone, interest, status, created_at FROM medico_inquiries WHERE status <> 'partial' ORDER BY created_at DESC LIMIT 5`),
+    shop.followUps()]);
+  return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, follow, ai: aiConfigured() });
 }
 
 const stats = async (req, res, q) => (req.method === 'GET' ? ok(res, await statsOf(q)) : methodNot(res));
@@ -325,7 +328,7 @@ const FIELD_KEYS = { original_price: ['originalPrice', 'original_price'], main_i
 const sent = (b, col) => (FIELD_KEYS[col] || [col]).some((k) => Object.prototype.hasOwnProperty.call(b, k));
 
 async function products(req, res, q, user) {
-  if (req.method === 'GET') return ok(res, q.id ? (await query('SELECT * FROM medico_products WHERE id = $1', [q.id]))[0] || null : await query('SELECT * FROM medico_products ORDER BY sort_order, created_at'));
+  if (req.method === 'GET') return ok(res, q.id ? (await query('SELECT * FROM medico_products WHERE id = $1', [q.id]))[0] || null : await query(`SELECT id, title, category, brand, price, description, main_image, stock, stock_qty, is_visible, sort_order FROM medico_products ORDER BY ${SOLD_OUT_SQL}, sort_order, created_at`));
   if (req.method === 'DELETE') return ok(res, await shop.deleteOrHideProduct(q.id, user.sub));
   const b = await readBody(req);
   // Only columns the form actually sent are written, so an older form can never blank the shop columns.
@@ -501,7 +504,8 @@ async function shopStock(req, res, q, user) {
 async function shopOrders(req, res, q, user) {
   if (req.method === 'GET') {
     if (q.id) return ok(res, await shop.getOrder(q.id));
-    return ok(res, { ...(await shop.listOrders(q)), stages: await shop.orderStages(), needsAction: Number(q.page || 1) > 1 ? [] : await shop.ordersNeedingAction() });
+    const [list, stages, needsAction] = await Promise.all([shop.listOrders(q), shop.orderStages(), Number(q.page || 1) > 1 ? [] : shop.ordersNeedingAction()]);
+    return ok(res, { ...list, stages, needsAction });
   }
   if (req.method === 'POST') return ok(res, await shop.changeOrder(await readBody(req), user.sub));
   return methodNot(res);

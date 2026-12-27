@@ -261,6 +261,7 @@
 .item-stock .icon { width: 13px; height: 13px; stroke-width: 2.5; color: var(--ok); }
 .item-stock.is-request { color: var(--text); }
 .item-stock.is-request .icon { color: var(--muted); }
+.item-stock.is-out { color: var(--muted); }
 
 /* List view */
 .item-grid.is-list { grid-template-columns: 1fr; gap: 14px; }

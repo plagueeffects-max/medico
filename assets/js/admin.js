@@ -107,7 +107,15 @@
     return m;
   }
 
-  async function api(method, path, body) {
+  // Two parts of a screen asking for the same thing at the same moment share one answer
+  const asking = new Map();
+  function api(method, path, body) {
+    // After a change, an answer that was already on its way is out of date, so nobody else may share it
+    if (method !== 'GET') return send(method, path, body).finally(() => asking.clear());
+    if (!asking.has(path)) { const p = send(method, path).finally(() => { if (asking.get(path) === p) asking.delete(path); }); asking.set(path, p); }
+    return asking.get(path);
+  }
+  async function send(method, path, body) {
     let res;
     try {
       res = await fetch(`/api/admin/${path}`, {
@@ -840,7 +848,7 @@
     if (!fields.length) { el.innerHTML = emptyState('copy', 'No editable text found', 'Your web developer has not marked any text as editable yet.'); return; }
 
     el.innerHTML = `
-      <p class="page-lead">Change the words on your website. Pick a page, then tap any text to edit it. Changes appear on the website within about 5 minutes.</p>
+      <p class="page-lead">Change the words on your website. Pick a page, then tap any text to edit it. Changes appear on the website within a minute or two.</p>
       <div class="copy-pages">
         <label class="visually-hidden" for="copy-page">Page</label>
         <div class="tabs" role="tablist" data-pages>${pages.map((p) => `<button role="tab" data-page="${h(p)}" aria-selected="${p === page}">${h(p)}</button>`).join('')}</div>
@@ -881,7 +889,7 @@
       if (value === null) f.value = null;
       draw();
       if (!quiet) {
-        toast(value === null ? 'Original text is back. Live in about 5 minutes.' : 'Saved. Live on the website in about 5 minutes.', {
+        toast(value === null ? 'Original text is back. Live in a minute or two.' : 'Saved. Live on the website in a minute or two.', {
           action: 'Undo', onAction: () => save(f, prev, { quiet: true }).then(() => toast('Change undone')).catch(toastError),
         });
       }
@@ -990,7 +998,7 @@
         const patch = read();
         const bad = patch.same_as.find((u) => !/^https:\/\//.test(u));
         if (bad) { toast(`This profile link must start with https:// : ${bad}`, { error: true, ms: 7000 }); $('#s-sameas').focus(); return; }
-        try { await api('PUT', 'settings', patch); saved = JSON.stringify(patch); bar.show(false); toast('Settings saved. The website updates within about 5 minutes.'); } catch (err) { toastError(err); }
+        try { await api('PUT', 'settings', patch); saved = JSON.stringify(patch); bar.show(false); toast('Settings saved. The website updates within a minute or two.'); } catch (err) { toastError(err); }
       }),
       onDiscard: () => { saved = ''; route(); },
     });
@@ -1004,11 +1012,11 @@
   window.Admin = { api, toast, toastError, friendly, busy, modal, confirmBox, pickMedia, pickFiles, uploadFile, icon, h, $, $$, fmtDate, ago, plural, plainText, debounce, views, setHeader, skeletonRows, emptyState, statusBadge, waLink, saveBar, state, route, setLeaveGuard: (fn) => { leaveGuard = fn; }, invalidatePalette: () => { paletteCache = null; } };
 
   (async () => {
-    try { state.me = (await api('GET', 'me')).data; } catch { return; }
+    api('GET', 'me').then((r) => { state.me = r.data; }).catch(() => {}); // the screens do not wait for it: a request without a login goes to the sign-in page by itself
     const refreshCounts = () => api('GET', 'overview').then((r) => { setCounts(r.data); const cur = location.hash.replace('#', '').split('/')[0] || 'overview'; renderNav({ article: 'articles', product: 'products', order: 'orders' }[cur] || cur); }).catch(() => {});
     refreshCounts();
     window.addEventListener('medico:counts', refreshCounts);
-    // admin-content.js registers its views synchronously after this file, so route on the next tick
-    setTimeout(route, 0);
+    // The other admin scripts come after this file and add the tables and screens, so draw once they have all run
+    document.addEventListener('DOMContentLoaded', route, { once: true });
   })();
 })();

@@ -853,7 +853,7 @@ body.has-savebar .toasts { bottom: 88px; }
 .order-head h2 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.02em; }
 .order-head .small { margin-left: auto; }
 .order-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
-.order-grid > div { display: grid; gap: 16px; min-width: 0; }
+.order-grid > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .order-grid .card-body > :first-child { margin-top: 0; }
 .order-grid .card-body > :last-child { margin-bottom: 0; }
 .field-row { display: flex; gap: 8px; }
@@ -862,7 +862,9 @@ body.has-savebar .toasts { bottom: 88px; }
 .notice-banner-body { flex: 1; min-width: 0; }
 .notice-banner-body p { margin: 2px 0 0; color: var(--muted); }
 .notice-banner-actions { display: flex; gap: 8px; }
-@media (max-width: 1000px) { .order-grid { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .order-grid { grid-template-columns: minmax(0, 1fr); } }
+/* On a phone the items table must fit: a page wider than the screen also pushes dialog buttons out of sight */
+@media (max-width: 600px) { .order-grid .card-body { padding: 12px; } .order-grid .table :is(th, td) { padding-inline: 6px; } .order-grid .table td { overflow-wrap: anywhere; } .order-grid .table td.num { overflow-wrap: normal; } .order-grid .table { font-size: 13px; } .order-grid .table th { white-space: normal; } .order-grid .table td.num .muted { white-space: normal; } .notice-banner-body { min-width: 0; overflow-wrap: anywhere; } }
 
 /* ---------- Overview ---------- */
 .todo-list { list-style: none; margin: 0 0 28px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }

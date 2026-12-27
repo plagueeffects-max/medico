@@ -104,9 +104,12 @@
    * config: columns, noun [one, many], load() -> rows. With `server: true`, load({ q, filters, sort, dir, page }) -> { rows, total, pageSize }.
    * Optional: id, name(row), rowClass(row), open(row), actions { name: fn(row, button) }, menu(row) -> [{ act, label, icon, danger }],
    * search { placeholder, label, text(row) }, filters [{ key, label, value, options, test(row, value) }], pageSize (0 = all),
+   * fresh: true (never show the last rows while loading: numbers are typed into them, or load() also fills other values),
    * empty({ filtered }), bulk [{ act, label }] with onBulk(act, rows), note(rows) -> words after the count.
    */
+  const kept = new Map(); // the last rows of each list, shown at once while fresh ones load
   function mount(host, o) {
+    const spot = `${location.hash}|${o.noun[1]}`;
     const { icon, $, $$, debounce, toastError } = window.Admin;
     const id = o.id || ((r) => r.id);
     const size = o.pageSize === undefined ? 20 : o.pageSize;
@@ -176,6 +179,8 @@
     async function load() {
       const mine = ++seq;
       box.setAttribute('aria-busy', 'true');
+      const plain = !st.q && !st.sort && st.page === 1 && (o.filters || []).every((f) => st.filters[f.key] === (f.value || ''));
+      if (mine === 1 && plain && !o.fresh && kept.has(spot)) { ({ all, total, per } = kept.get(spot)); filterOptions(); draw(); }
       try {
         const got = await o.load({ q: st.q, filters: st.filters, page: st.page, sort: st.sort ? st.sort.key : '', dir: st.sort ? st.sort.dir : '' });
         if (mine !== seq || !box.isConnected) return;
@@ -184,6 +189,7 @@
           if (!all.length && st.page > 1) { st.page = 1; await load(); return; } // the last row of the last page has gone
         } else all = got;
         if (selected) selected.clear();
+        if (plain) kept.set(spot, { all, total, per });
         filterOptions(); draw();
       } finally { if (mine === seq) box.removeAttribute('aria-busy'); }
     }

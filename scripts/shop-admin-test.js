@@ -700,6 +700,31 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     }
   });
 
+  await test('sold out: a count of 0 or the "Out of Stock" label puts it last, says so and stops orders; stock brings it back', async () => {
+    const { getProductRows, productOut } = require('../api/_lib/content');
+    await prod('so-a', { sale: true, stock: 2 }); await prod('so-b', { sale: true, stock: 2 });
+    await db.query(`UPDATE medico_products SET sort_order = -9 WHERE id IN ('so-a', 'so-b')`);
+    const list = async () => (await getProductRows()).map(productOut);
+    const quoted = async (id) => (await orders.quote({ items: [{ id, qty: 1 }] })).items[0];
+    const isLast = (l, id) => l.slice(l.findIndex((p) => p.id === id)).every((p) => p.stock === 'Out of Stock');
+    assert.strictEqual((await list())[0].id.slice(0, 3), 'so-');
+    await okData(call('POST', 'shop-stock', { productId: 'so-a', mode: 'set', counted: 0, expected: 2, reason: 'Counted' }));
+    await okData(call('PUT', 'products', { id: 'so-b', stock: 'Out of Stock' }));
+    const l = await list();
+    for (const id of ['so-a', 'so-b']) {
+      const p = l.find((x) => x.id === id);
+      assert.deepStrictEqual([p.stock, p.orderable, isLast(l, id)], ['Out of Stock', false, true], id);
+      assert.strictEqual((await quoted(id)).reason, 'out_of_stock', id);
+    }
+    assert.ok((await okData(call('GET', 'shop-products'))).products.find((p) => p.id === 'so-b').sale_missing.length, 'the admin says why it cannot be bought');
+    await okData(call('POST', 'shop-stock', { productId: 'so-a', mode: 'add', qty: 1, reason: 'Delivery' }));
+    await okData(call('POST', 'shop-stock', { productId: 'so-b', mode: 'add', qty: 5, reason: 'Delivery' }));
+    assert.strictEqual((await quoted('so-b')).reason, 'out_of_stock', 'the label still counts after stock is added');
+    assert.strictEqual((await okData(call('GET', 'shop-stock'))).products.find((p) => p.id === 'so-b').stock, 'Out of Stock', 'and Inventory can say so');
+    await okData(call('PUT', 'products', { id: 'so-b', stock: 'In Stock' }));
+    for (const id of ['so-a', 'so-b']) assert.strictEqual((await quoted(id)).ok, true, id);
+  });
+
   await test('routes need the same-origin check and reject unknown methods', async () => {
     const req = Readable.from([Buffer.from('{}')]);
     Object.assign(req, { method: 'POST', url: '/api/admin/shop-stock', headers: { 'user-agent': 'Mozilla/5.0 test', cookie: COOKIE, host: 'x.test', origin: 'https://evil.example' } });

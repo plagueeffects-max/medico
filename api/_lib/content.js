@@ -3,7 +3,7 @@
 const { query, withTimeout } = require('./db');
 const { stripMarkers } = require('./sanitize');
 const { rootPath, readTimeOf, escHtml } = require('./text');
-const { isOrderable, isRentable, isOfferedForRent } = require('./shop');
+const { isSoldOut, SOLD_OUT_SQL, isOrderable, isRentable, isOfferedForRent } = require('./shop');
 
 const IST = 'Asia/Kolkata';
 const istDate = (d) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: IST }) : '');
@@ -48,7 +48,7 @@ function productOut(row) {
     brand: row.brand,
     price: row.price === null || row.price === undefined ? null : Number(row.price),
     originalPrice: row.original_price === null || row.original_price === undefined ? null : Number(row.original_price),
-    stock: row.stock,
+    stock: isSoldOut(row) ? 'Out of Stock' : row.stock,
     description: row.description,
     mainImage: rootPath(row.main_image) || '/images/products/oxygen.webp',
     features: row.features || [],
@@ -93,7 +93,7 @@ async function getPostRow(idOrSlug) {
   return rows[0] || null;
 }
 
-const getProductRows = () => withTimeout(query(`SELECT * FROM medico_products WHERE is_visible ORDER BY sort_order, created_at`));
+const getProductRows = () => withTimeout(query(`SELECT * FROM medico_products WHERE is_visible ORDER BY ${SOLD_OUT_SQL}, sort_order, created_at`));
 async function getProductRow(id) {
   const rows = await withTimeout(query(`SELECT * FROM medico_products WHERE id = $1 AND is_visible LIMIT 1`, [id]));
   return rows[0] || null;

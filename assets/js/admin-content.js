@@ -31,7 +31,7 @@
       if (status === 'published' && p.has_markers && !(await confirmBox('Some sentences still need checking', 'This article still has yellow markers where the AI was unsure. Visitors never see the markers, but the sentences behind them may not be backed up. Publish anyway?', { ok: 'Publish anyway' }))) return;
       try {
         await api('PATCH', 'posts', { id: p.id, status });
-        toast(status === 'published' ? (p.ai_generated && !p.reviewed_at ? 'Published. Google will see it once you mark it as reviewed.' : 'Published. Live in about 5 minutes.') : 'Taken off the website. It is now a draft.');
+        toast(status === 'published' ? (p.ai_generated && !p.reviewed_at ? 'Published. Google will see it once you mark it as reviewed.' : 'Published. Live in a minute or two.') : 'Taken off the website. It is now a draft.');
         window.Admin.invalidatePalette();
       } catch (err) { toastError(err); }
       await table.load().catch(toastError);
@@ -460,7 +460,7 @@
           const r = await api(isNew ? 'POST' : 'PUT', 'posts', data);
           dirty = false;
           window.Admin.invalidatePalette();
-          toast(data.status === 'published' ? (post.ai_generated && !data.reviewed ? 'Saved and published. Google will see it once you mark it as reviewed.' : 'Saved and published. Live in about 5 minutes.') : 'Draft saved. Only you can see it.');
+          toast(data.status === 'published' ? (post.ai_generated && !data.reviewed ? 'Saved and published. Google will see it once you mark it as reviewed.' : 'Saved and published. Live in a minute or two.') : 'Draft saved. Only you can see it.');
           if (isNew) { location.hash = `article/${encodeURIComponent(r.data.id)}`; return; }
           post = { ...post, ...data, slug: r.data.slug, updated_at: new Date().toISOString() };
           f('slug').value = r.data.slug;
@@ -826,7 +826,7 @@
     const COLS = [
       { key: 'title', label: 'Product', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => `<div class="dt-who">${p.main_image ? `<img class="thumb" src="${h(p.main_image)}" alt="" loading="lazy">` : ''}<div><a class="row-title" href="#${link(p)}">${h(p.title)}</a><small>${h([p.brand, p.description].filter(Boolean).join(' · '))}</small></div></div>` },
       { key: 'category', label: 'Category', cls: 'small', sort: (p) => p.category, text: (p) => p.category || 'General' },
-      { key: 'stock', label: 'Availability', html: (p) => { const s = p.stock || 'In Stock'; return window.AdminTable.status(STOCK_WORDS[s] || s, s === 'In Stock' ? 'badge-emerald' : 'badge-ghost', p.title); } },
+      { key: 'stock', label: 'Availability', html: (p) => { const none = p.stock_qty !== null && p.stock_qty <= 0; const s = none ? 'Out of Stock' : p.stock || 'In Stock'; return `${window.AdminTable.status(STOCK_WORDS[s] || s, s === 'In Stock' ? 'badge-emerald' : 'badge-ghost', p.title)}${none ? '<small>0 in Inventory</small>' : ''}`; } },
       { key: 'shown', label: 'Shown', sort: (p) => (p.is_visible ? 1 : 0), first: 'desc', html: (p) => `<label class="switch"><input type="checkbox" data-visible ${p.is_visible ? 'checked' : ''} aria-label="Show ${h(p.title)} on the website"></label>` },
       { key: 'do', cls: 'actions', html: (p) => `<a class="btn btn-sm btn-ghost btn-icon" href="/product/${encodeURIComponent(p.id)}" target="_blank" rel="noopener" data-tip="See on the website" aria-label="See it on the website">${icon('external')}</a><button type="button" class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-tip="Delete" aria-label="Delete ${h(p.title)}">${icon('trash')}</button>` },
     ];
@@ -849,7 +849,7 @@
       },
       actions: {
         status: (p, btn) => window.AdminTable.menu(btn, Object.entries(STOCK_WORDS).map(([act, label]) => ({ act, label, on: act === (p.stock || 'In Stock') })), async (stock) => {
-          try { await busy(btn, () => api('PUT', 'products', { id: p.id, stock })); toast(`${p.title}: ${STOCK_WORDS[stock].toLowerCase()}`); } catch (err) { toastError(err); }
+          try { await busy(btn, () => api('PUT', 'products', { id: p.id, stock })); toast(stock !== 'Out of Stock' && p.stock_qty !== null && p.stock_qty <= 0 ? 'Saved, but Inventory counts 0, so the website still shows it as out of stock. Change the count there.' : `${p.title}: ${STOCK_WORDS[stock].toLowerCase()}`); } catch (err) { toastError(err); }
           await table.load().catch(toastError);
         }),
         delete: async (p) => {
@@ -863,7 +863,7 @@
     });
     table.el.addEventListener('change', async (e) => {
       if (!e.target.matches('[data-visible]')) return;
-      const p = data.find((x) => x.id === e.target.closest('tr').dataset.id); const on = e.target.checked;
+      const p = table.rows().find((x) => x.id === e.target.closest('tr').dataset.id); const on = e.target.checked;
       try { await show(p, on); p.is_visible = on; toast(on ? 'Shown on the website' : 'Hidden from the website'); } catch (err) { e.target.checked = !on; toastError(err); }
     });
     await table.load();
@@ -1051,7 +1051,7 @@
       if (!body.title) { toast('Please give the product a name.', { error: true }); return; }
       try {
         const r = await api(isNew ? 'POST' : 'PUT', 'products', body);
-        dirty = false; window.Admin.invalidatePalette(); toast('Product saved. Live in about 5 minutes.');
+        dirty = false; window.Admin.invalidatePalette(); toast('Product saved. Live in a minute or two.');
         if (isNew) location.hash = `product/${encodeURIComponent(r.data.id)}`;
       } catch (err) { toastError(err); }
     });

@@ -106,7 +106,7 @@
       (!state.search || [p.title, p.category, p.brand, p.description].some((f) => f && f.toLowerCase().includes(state.search))));
     if (state.sort === 'name-asc') list = [...list].sort((a, b) => a.title.localeCompare(b.title));
     if (state.sort === 'name-desc') list = [...list].sort((a, b) => b.title.localeCompare(a.title));
-    return list;
+    return [...list.filter((p) => p.stock !== 'Out of Stock'), ...list.filter((p) => p.stock === 'Out of Stock')]; // sold out goes last in every order
   }
 
   /** Price and Add to cart. The server decides (p.orderable, p.rentable); everything else just opens the product. */
@@ -137,7 +137,7 @@
           <img src="${esc(p.mainImage || '/images/products/oxygen.webp')}" alt="" loading="lazy">
         </a>
         <div class="item-body">
-          <p class="item-meta">${p.brand ? `<span>${esc(p.brand)}</span>` : ''}${onRequest ? '' : `<span class="item-stock">${icon('i-check')}In stock</span>`}</p>
+          <p class="item-meta">${p.brand ? `<span>${esc(p.brand)}</span>` : ''}${p.stock === 'Out of Stock' ? '<span class="item-stock is-out">Out of stock</span>' : onRequest ? '' : `<span class="item-stock">${icon('i-check')}In stock</span>`}</p>
           <h3><a href="${href}">${esc(p.title)}</a></h3>
           <p>${esc(p.description)}</p>
           <div class="item-foot">${foot(p, href)}</div>

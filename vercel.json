@@ -4,6 +4,7 @@
   "buildCommand": null,
   "installCommand": "npm install",
   "outputDirectory": null,
+  "regions": ["sin1"],
   "functions": {
     "api/render.js": {
       "includeFiles": "*.html",

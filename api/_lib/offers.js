@@ -151,7 +151,7 @@ function clean(b) {
 // The offer of a rental booked through the cart is on its order
 const RENTED = `(r.offer_id = o.id OR r.order_id IN (SELECT id FROM medico_orders WHERE offer_id = o.id)) AND r.status IN ('confirmed','out','returned')`;
 async function listOffers() {
-  const rows = await query(
+  const [rows, strip] = await Promise.all([query(
     `SELECT o.id, o.name, o.code, o.kind, o.value, o.applies_to, o.min_spend, o.max_discount, o.usage_limit, o.active, o.show_strip,
             to_char(o.starts_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS starts_on, ${lastDay('o.ends_at')} AS ends_on, ${lastDay('o.ends_at')} AS last_day, ${used()} AS uses,
             (SELECT COALESCE(sum(discount_paise), 0) FROM medico_orders WHERE offer_id = o.id AND paid_at IS NOT NULL AND status NOT IN ('cancelled','expired','refunded','refund_due'))::float8
@@ -160,8 +160,7 @@ async function listOffers() {
               + (SELECT COALESCE(sum(rent_paise - discount_paise), 0) FROM medico_rental_requests r WHERE ${RENTED})::float8 AS earned_paise,
             CASE WHEN NOT o.active THEN 'off' WHEN o.ends_at <= now() THEN 'ended' WHEN o.starts_at > now() THEN 'scheduled'
                  WHEN o.usage_limit IS NOT NULL AND ${used()} >= o.usage_limit THEN 'used_up' ELSE 'live' END AS state, o.version
-       FROM medico_offers o ORDER BY o.created_at DESC`);
-  const strip = await stripOffer().catch(() => null);
+       FROM medico_offers o ORDER BY o.created_at DESC`), stripOffer().catch(() => null)]);
   return { offers: rows.map(({ version, ...o }) => ({ ...o, summary: describe(o), on_strip: Boolean(strip) && strip.key.startsWith(`${o.id}.${version}.`) })) };
 }
 

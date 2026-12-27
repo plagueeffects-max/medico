@@ -102,7 +102,7 @@
     ],
     stock: [
       { key: 'title', label: 'Product', title: true, cls: 'title-cell', sort: (p) => p.title, html: (p) => thing(p, [p.sku, p.category, p.is_visible ? '' : 'hidden'].filter(Boolean).join(' · ')) },
-      { key: 'status', label: 'Status', live: true, html: (p) => `${badge(...STOCK_STATE[p.state])}${p.waiting ? `<small>${h(p.waiting)} held for orders to approve</small>` : ''}` },
+      { key: 'status', label: 'Status', live: true, html: (p) => `${badge(...STOCK_STATE[p.state])}${p.stock === 'Out of Stock' ? '<small>Marked out of stock in Products, so it cannot be ordered</small>' : ''}${p.waiting ? `<small>${h(p.waiting)} held for orders to approve</small>` : ''}` },
       { key: 'count', label: 'In stock', num: true, sort: (p) => p.stock_qty, html: (p) => `<input class="input" type="number" min="0" step="1" inputmode="numeric" data-count value="${p.stock_qty === null ? '' : h(p.stock_qty)}" placeholder="Count" aria-label="In stock: ${h(p.title)}">` },
       { key: 'level', label: 'Warn at', num: true, html: (p) => `<input class="input" type="number" min="0" step="1" inputmode="numeric" data-level value="${p.low_stock_at === null ? '' : h(p.low_stock_at)}" placeholder="${h(p.low_at)}" aria-label="Warn when this many are left: ${h(p.title)}">` },
       { key: 'do', cls: 'actions', html: (p) => `<button type="button" class="btn btn-sm" data-act="adjust" aria-label="Add or remove stock of ${h(p.title)}">Add or remove</button>` },
@@ -204,7 +204,7 @@
     el.innerHTML = '<p class="page-lead">Prices, tax details and the online sale and rental switches. <strong>Prices include GST.</strong></p><div data-list></div>';
     let counts = {};
     const table = window.AdminTable.mount($('[data-list]', el), {
-      noun: ['product', 'products'], columns: COLS.prices, name: (p) => p.title,
+      noun: ['product', 'products'], columns: COLS.prices, name: (p) => p.title, fresh: true,
       load: async () => { const { data } = await api('GET', 'shop-products'); counts = data.counts; return data.products; },
       search: { placeholder: 'Name or SKU', label: 'Search products', text: (p) => `${p.title} ${p.sku || ''} ${p.brand || ''} ${p.category || ''}` },
       filters: [{ key: 'needs', label: 'Show', options: () => [['', 'All products'], ['any', `Something to fill in (${counts.any})`], ...Object.entries(NEEDS).map(([k, l]) => [k, `${l} (${counts[k]})`])], test: (p, v) => (v === 'any' ? p.needs.length > 0 : p.needs.includes(v)) }],
@@ -263,6 +263,7 @@
     m.el.addEventListener('change', () => { $('[data-qty-label]', m.el).textContent = { add: 'How many to add', remove: 'How many to remove', set: 'Number counted on the shelf' }[mode()]; });
     $('[data-ok]', m.el).onclick = (e) => run(e.currentTarget, async () => {
       const body = { productId: p.id, mode: mode(), reason: val(m.el, '[data-why]') };
+      if (val(m.el, '[data-qty]').trim() === '') throw new Error('Type the number first.'); // an empty box would count as 0
       const n = Number(val(m.el, '[data-qty]'));
       if (body.mode === 'set') { body.counted = n; body.expected = p.stock_qty; } else body.qty = n;
       await api('POST', 'shop-stock', body);
@@ -280,7 +281,7 @@
     const tally = (all, state) => all.filter((p) => state.includes(p.state)).length;
     // All products on one page: a shelf is counted from top to bottom in one go
     const table = window.AdminTable.mount($('[data-list]', el), {
-      noun: ['product', 'products'], columns: COLS.stock, pageSize: 0, name: (p) => p.title, rowClass: (p) => `is-${p.state}`, load: fetchAll,
+      noun: ['product', 'products'], columns: COLS.stock, fresh: true, pageSize: 0, name: (p) => p.title, rowClass: (p) => `is-${p.state}`, load: fetchAll,
       search: { placeholder: 'Name or SKU', label: 'Find a product', text: (p) => `${p.title} ${p.sku || ''}` },
       filters: [{ key: 'state', label: 'Show', value: first, options: (all) => [['', 'All products'], ['alerts', `Low or out of stock (${tally(all, ['low', 'out'])})`], ['uncounted', `Not counted yet (${tally(all, ['uncounted'])})`], ['ok', `In stock (${tally(all, ['ok'])})`]], test: (p, v) => (v === 'alerts' ? ['low', 'out'].includes(p.state) : p.state === v) }],
       actions: { adjust: (p) => stockDialog(p, saved) },
@@ -414,7 +415,7 @@
       const listed = (p) => (Number(p.rent_per_day) > 0 && p.rental_units > 0) || p.rental_enabled;
       body.innerHTML = '<p class="page-lead">Everything here is on the Rental page of the website. "Online booking" items show the rent and go in the cart. "Ask to rent" items show no price, and customers send an enquiry.</p><div data-list></div>';
       const table = window.AdminTable.mount($('[data-list]', body), {
-        noun: ['item', 'items'], columns: COLS.equipment, name: (p) => p.title,
+        noun: ['item', 'items'], columns: COLS.equipment, name: (p) => p.title, fresh: true,
         load: async () => { all = (await api('GET', 'shop-products')).data.products; return all.filter(listed); },
         search: { placeholder: 'Search equipment', label: 'Search equipment', text: (p) => `${p.title} ${p.category || ''}` },
         open: (p) => equipmentDialog(p, load),

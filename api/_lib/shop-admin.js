@@ -48,6 +48,7 @@ function saleMissing(p) {
   if (!has(p.country_of_origin)) out.push({ field: 'country_of_origin', text: 'a country of origin' });
   const stock = num(p.stock_qty);
   if (!(Number.isInteger(stock) && stock > 0)) out.push({ field: 'stock_qty', text: 'at least 1 unit in stock (add stock on the Stock page)' });
+  if (p.stock === 'Out of Stock') out.push({ field: 'stock_qty', text: 'its Availability changed from out of stock (on the Products page)' });
   return out;
 }
 
@@ -134,7 +135,7 @@ function productAudit(actor, id, before, fields) {
 const PRODUCT_LIST_SQL = `
   WITH b AS (
     SELECT p.id, p.title, p.category, p.subcategory, p.kind, p.brand, p.sku, p.price, p.price_max, p.original_price, p.gst_rate, p.hsn,
-           p.country_of_origin, p.importer, p.needs_prescription, p.is_visible, p.sale_enabled, p.stock_qty, p.rental_enabled,
+           p.country_of_origin, p.importer, p.needs_prescription, p.is_visible, p.sale_enabled, p.stock, p.stock_qty, p.rental_enabled,
            p.rent_per_day, p.rental_deposit, p.rental_units, p.main_image,
            (p.price IS NULL OR p.price <= 0) AS no_price,
            (p.stock_qty IS NULL OR p.stock_qty = 0) AS no_stock,
@@ -268,7 +269,7 @@ async function changeStock(body, actor) {
 /** Every product with its count, emptiest first. `state`: out, low, ok or uncounted. */
 async function stockOverview() {
   const products = await query(
-    `SELECT p.id, p.title, p.sku, p.category, p.stock_qty, p.low_stock_at, ${LOW_AT} AS low_at, p.is_visible, p.main_image,
+    `SELECT p.id, p.title, p.sku, p.category, p.stock, p.stock_qty, p.low_stock_at, ${LOW_AT} AS low_at, p.is_visible, p.main_image,
             CASE WHEN stock_qty IS NULL THEN 'uncounted' WHEN stock_qty = 0 THEN 'out' WHEN stock_qty <= ${LOW_AT} THEN 'low' ELSE 'ok' END AS state,
             COALESCE((SELECT sum(i.qty)::int FROM medico_order_items i JOIN medico_orders o ON o.id = i.order_id WHERE i.product_id = p.id AND ${IN_REVIEW}), 0) AS waiting
        FROM medico_products p ORDER BY stock_qty NULLS LAST, title`);

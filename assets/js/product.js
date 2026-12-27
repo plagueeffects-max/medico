@@ -28,9 +28,10 @@
 
   const onRequest = p.stock && p.stock !== 'In Stock';
   const stock = $('pd-stock-pill');
-  stock.textContent = 'In stock';
-  stock.hidden = Boolean(onRequest);
-  stock.classList.add('pill-ok');
+  const soldOut = p.stock === 'Out of Stock';
+  stock.textContent = soldOut ? 'Out of stock' : 'In stock';
+  stock.hidden = Boolean(onRequest) && !soldOut;
+  stock.classList.toggle('pill-ok', !soldOut);
   if (p.brand) { $('pd-brand').hidden = false; $('pd-brand').textContent = p.brand; }
   if (p.sku) { $('pd-sku').hidden = false; $('pd-sku').textContent = `SKU ${p.sku}`; }
   if (Array.isArray(p.features) && p.features.length) {
@@ -169,7 +170,7 @@
       <article class="item-card">
         <a href="${href}" class="item-media" tabindex="-1" aria-hidden="true"><img src="${esc(safeUrl(r.mainImage) || FALLBACK)}" alt="" loading="lazy"></a>
         <div class="item-body">
-          <p class="item-meta">${r.brand ? `<span>${esc(r.brand)}</span>` : ''}<span class="item-stock${req ? ' is-request' : ''}">${icon(req ? 'i-clock' : 'i-check')}${req ? esc(r.stock) : 'In stock'}</span></p>
+          <p class="item-meta">${r.brand ? `<span>${esc(r.brand)}</span>` : ''}${r.stock === 'Out of Stock' ? '<span class="item-stock is-out">Out of stock</span>' : `<span class="item-stock${req ? ' is-request' : ''}">${icon(req ? 'i-clock' : 'i-check')}${req ? esc(r.stock) : 'In stock'}</span>`}</p>
           <h3><a href="${href}">${esc(r.title)}</a></h3>
           <p>${esc(r.description)}</p>
           <div class="item-foot"><span class="item-link">View details${icon('i-arrow')}</span></div>

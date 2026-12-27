@@ -50,11 +50,15 @@ function isBuyable(p) {
     && Number.isFinite(price) && price > 0
     && Number.isFinite(gst) && gst >= 0
     && has(p.country_of_origin)
-    && Number.isInteger(stock) && stock > 0;
+    && Number.isInteger(stock) && stock > 0 && !isSoldOut(p);
 }
 
-/** Can go in the cart: visible and not counted as sold out. Without a price, staff give one when they confirm the order. */
-const isOrderable = (p) => Boolean(p) && p.is_visible === true && !(has(p.stock_qty) && num(p.stock_qty) <= 0);
+/** Sold out: counted down to 0 in Inventory, or marked "Out of Stock" by staff. The one rule for the shop, the cart and the admin. */
+const isSoldOut = (p) => p.stock === 'Out of Stock' || (has(p.stock_qty) && num(p.stock_qty) <= 0);
+const SOLD_OUT_SQL = `(COALESCE(stock, '') = 'Out of Stock' OR COALESCE(stock_qty, 1) <= 0)`;
+
+/** Can go in the cart: visible and not sold out. Without a price, staff give one when they confirm the order. */
+const isOrderable = (p) => Boolean(p) && p.is_visible === true && !isSoldOut(p);
 
 /** Rentable = visible, rental_enabled, rent_per_day > 0 and at least one rental unit. The deposit may still be open. */
 function isRentable(p) {
@@ -70,4 +74,4 @@ function isRentable(p) {
 /** On the Rental page: the owner has given it a rent and at least one unit. Without isRentable, customers ask instead of booking. */
 const isOfferedForRent = (p) => Boolean(p) && p.is_visible === true && num(p.rent_per_day) > 0 && num(p.rental_units) > 0;
 
-module.exports = { isBuyable, isOrderable, isRentable, isOfferedForRent, rupeesToPaise, paiseToRupees, formatPaise };
+module.exports = { isSoldOut, SOLD_OUT_SQL, isBuyable, isOrderable, isRentable, isOfferedForRent, rupeesToPaise, paiseToRupees, formatPaise };

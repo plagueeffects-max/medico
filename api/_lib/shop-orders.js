@@ -39,7 +39,7 @@ const rowsOf = async (text, params) => query(text, params);
 
 async function loadProducts(ids) {
   return rowsOf(
-    `SELECT id, title, sku, hsn, price, gst_rate, country_of_origin, stock_qty, is_visible, sale_enabled
+    `SELECT id, title, sku, hsn, price, gst_rate, country_of_origin, stock, stock_qty, is_visible, sale_enabled
        FROM medico_products WHERE id = ANY($1)`,
     [ids]
   );
