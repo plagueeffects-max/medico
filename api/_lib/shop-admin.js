@@ -886,7 +886,7 @@ async function recentAudit({ type, limit } = {}) {
 }
 
 module.exports = {
-  saleMissing, rentalMissing, cleanShopFields, checkSwitches, productAudit, auditStatement, audit,
+  STAGES, RENT_DUE, saleMissing, rentalMissing, cleanShopFields, checkSwitches, productAudit, auditStatement, audit,
   listShopProducts, getShopProduct, checkDraft, deleteOrHideProduct,
   changeStock, stockOverview, stockMoves,
   listOrders, ordersNeedingAction, getOrder, changeOrder, parseNotes,

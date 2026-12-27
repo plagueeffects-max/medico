@@ -851,6 +851,47 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     for (const qs of ['?metric=toString&period=day', '?metric=sales&period=year', '?metric=sales&period=day&date=2026-02-30', '?metric=sales&period=day&date=2999-01-01', "?metric=sales&period=day&date=x'--"]) await rejected(call('GET', 'stats', undefined, { qs }), 400);
     assert.strictEqual((await call('GET', 'stats', undefined, { login: false, qs: '?metric=sales&period=day' })).status, 401);
   });
+  await test('visit counts: only known things are kept, once per name in a batch, nothing personal; every tab answers with its numbers', async () => {
+    const { cleanEvents, cleanSearch } = require('../api/_lib/visits');
+    const publicApi = require('../api/public');
+    const hit = async (e, method = 'POST') => {
+      const req = Readable.from(method === 'POST' ? [Buffer.from(JSON.stringify({ e }))] : []);
+      Object.assign(req, { method, url: '/api/hit', headers: { 'user-agent': 'Mozilla/5.0 test', 'x-forwarded-for': '10.8.0.1' } });
+      const res = mockRes(); await publicApi(req, res); return res.statusCode;
+    };
+    assert.deepStrictEqual(cleanEvents([['visit', 'google'], ['visit', 'evil'], ['product', 'x'], ['product', 'x'], ['landed', '/order/MD1'], ['toString', 'a'], 'junk', null, ['page', '<b>']]), [['visit', 'google'], ['product', 'x']]);
+    assert.deepStrictEqual(cleanEvents('no'), []);
+    assert.deepStrictEqual(['ventilator  Tube', '94190 08453', 'a@b.in', 'ab', '<script>'].map(cleanSearch), ['ventilator tube', '', '', '', '']);
+    await prod('vis-a', { title: 'Visited one', price: 100, rent: { perDay: 50, deposit: 100, units: 1 } });
+    const count = async (kind, ref) => ((await db.query('SELECT n FROM medico_visits WHERE kind = $1 AND ref = $2', [kind, ref]))[0] || { n: 0 }).n;
+    const all = [['visit', 'google'], ['device', 'phone'], ['page', 'product'], ['product', 'vis-a'], ['step', 'product'], ['cart', 'vis-a'], ['step', 'cart'], ['nofind', 'hospital sofa']];
+    assert.strictEqual(await hit(all), 204);
+    await Promise.all([hit(all), hit(all)]);
+    assert.strictEqual(await hit([['step', 'order'], ['bought', 'vis-a'], ['ordersrc', 'google'], ['product', 'no-such-product'], ['post', 'no-such-post']]), 204);
+    assert.strictEqual(await hit([], 'GET'), 405);
+    assert.deepStrictEqual([await count('visit', 'google'), await count('product', 'vis-a'), await count('product', 'no-such-product'), await count('post', 'no-such-post')], [3, 3, 0, 0]);
+    const tabs = ['visitors', 'products', 'rentals', 'orders', 'stock', 'offers', 'inquiries', 'articles'];
+    const got = Object.fromEntries(await Promise.all(tabs.map(async (tab) => [tab, await okData(call('GET', 'insights', undefined, { qs: `?tab=${tab}&days=7` }))])));
+    for (const tab of tabs) {
+      const d = got[tab];
+      assert.ok(d.tiles.length >= 4 && d.lists.length >= 1, tab);
+      if (d.trend) { assert.strictEqual(d.trend.points.length, 7, tab); assert.strictEqual(d.trend.before.length, 7, tab); }
+      assert.ok(!/NaN|undefined/.test(JSON.stringify(d)), tab);
+    }
+    const list = (tab, label) => got[tab].lists.find((l) => l.label === label).rows; const tile = (tab, label) => got[tab].tiles.find((t) => t.label === label).value;
+    assert.deepStrictEqual(got.visitors.funnel.map((s) => s.n), [3, 3, 3, 0, 1]);
+    assert.strictEqual(tile('visitors', 'Visits'), 3); assert.strictEqual(tile('visitors', 'Visits that ordered'), 33.3);
+    assert.strictEqual(got.visitors.trend.points.at(-1).n, 3, 'today in India time');
+    assert.deepStrictEqual(list('visitors', 'Searched, nothing found').map((r) => [r.label, r.n]), [['hospital sofa', 3]]);
+    assert.deepStrictEqual(list('products', 'Left in the cart').map((r) => [r.label, r.n]), [['Visited one', 2]]);
+    // The panel and the Overview chart must not disagree
+    const [sales] = await db.query(`SELECT COALESCE(sum(total_paise - COALESCE((SELECT sum(p.refunded_paise) FROM medico_payments p WHERE p.order_id = o.id), 0)), 0)::float8 / 100 AS n FROM medico_orders o WHERE paid_at > now() - interval '5 days' AND status NOT IN ('cancelled','expired','refund_due','refunded')`);
+    assert.strictEqual(tile('orders', 'Sales'), Math.round(sales.n));
+    assert.strictEqual((await okData(call('GET', 'stats', undefined, { qs: '?metric=visits&period=day' }))).total, 3);
+    await rejected(call('GET', 'insights', undefined, { qs: '?tab=nope&days=7' }), 400); await rejected(call('GET', 'insights', undefined, { qs: '?tab=orders&days=5' }), 400);
+    await rejected(call('GET', 'insights', undefined, { qs: '?tab=orders', login: false }), 401);
+  });
+
   await test('accountant export: a discount lowers the taxable value and both files show it', async () => {
     await prod('disc-1', { price: 1120, gst: 12, stock: 5, origin: 'India' });
     const o = await paidOrder('o-1');

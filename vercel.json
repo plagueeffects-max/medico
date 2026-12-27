@@ -171,7 +171,7 @@
       "dest": "/api/public?r=media&file=$1"
     },
     {
-      "src": "/api/(posts|products|inquiry|google-reviews)/?",
+      "src": "/api/(posts|products|inquiry|google-reviews|hit)/?",
       "dest": "/api/public?r=$1"
     },
     {

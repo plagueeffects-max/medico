@@ -4,6 +4,7 @@
 (() => {
   /* ---------------- Icons (Lucide-style strokes) ---------------- */
   const ICONS = {
+    visitors: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     overview: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM13 3v6h8V3zM3 21h8v-6H3z"/>',
     articles: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
     writer: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
@@ -236,7 +237,7 @@
 
   /* ---------------- Shell, routing ---------------- */
   const NAV = [
-    ['overview', 'Overview'],
+    ['overview', 'Overview'], ['visitors', 'Visitors'],
     ['orders', 'Orders', 1], ['rentals', 'Rentals'], ['inquiries', 'Enquiries'], ['numbers', 'Unverified numbers'], ['agreed', 'Agreed to offers'],
     ['products', 'Products', 1], ['stock', 'Inventory'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'],
     ['articles', 'Articles', 1], ['writer', 'AI writer'], ['media', 'Pictures'], ['copy', 'Site text'],
@@ -292,7 +293,12 @@
     el.className = 'view';
     old.replaceWith(el);
     window.scrollTo(0, 0);
-    try { await views[view](el, rest.map(decodeURIComponent)); } catch (err) { errorState(el, err); }
+    try {
+      const args = rest.map(decodeURIComponent);
+      const ready = views[view](el, args);
+      window.AdminInsights?.attach(el, view, args); // the tab's frame is on the page, its list is still loading
+      await ready;
+    } catch (err) { errorState(el, err); }
   }
 
   window.addEventListener('beforeunload', (e) => { if (leaveGuard && !leaveGuard()) { e.preventDefault(); e.returnValue = ''; } });
@@ -423,6 +429,7 @@
     { metric: 'orders', title: 'Orders', one: 'order', many: 'orders', href: '#orders', open: 'orders' },
     { metric: 'rentals', title: 'Rentals', one: 'rental', many: 'rentals', href: '#rentals', open: 'rentals' },
     { metric: 'enquiries', title: 'Enquiries', one: 'enquiry', many: 'enquiries', href: '#inquiries/all', open: 'enquiries' },
+    { metric: 'visits', title: 'Visits', one: 'visit', many: 'visits', href: '#visitors', open: 'visitors' },
   ];
   const PERIODS = { day: 'Day', week: 'Week', month: 'Month' };
   const utc = (s) => new Date(`${s.slice(0, 10)}T00:00:00Z`);
@@ -456,7 +463,7 @@
   }
 
   function mountActivity(root) {
-    let period = 'week'; let date = todayIst(); let seq = 0; let all = null; let on = null;
+    let period = 'week'; let date = todayIst(); let seq = 0; let all = null; let on = null; let drawn = false;
     root.innerHTML = `
       <div class="act-head"><h3>Activity</h3>
         <div class="act-when"><select class="select" data-period aria-label="Show by">${Object.entries(PERIODS).map(([v, t]) => `<option value="${v}"${v === period ? ' selected' : ''}>${t}</option>`).join('')}</select>
@@ -551,6 +558,7 @@
         $('[data-range]', root).textContent = rangeText(d);
         $('[data-step="1"]', root).disabled = d.current;
         $('[data-date]', root).value = date;
+        panel.classList.toggle('is-first', !drawn); drawn = true; // the line draws in once, not on every change
         drawStrip(); drawChart();
       } catch (err) {
         if (mine !== seq || !root.isConnected) return;
@@ -1009,8 +1017,9 @@
   };
 
   /* ---------------- Boot ---------------- */
-  window.Admin = { api, toast, toastError, friendly, busy, modal, confirmBox, pickMedia, pickFiles, uploadFile, icon, h, $, $$, fmtDate, ago, plural, plainText, debounce, views, setHeader, skeletonRows, emptyState, statusBadge, waLink, saveBar, state, route, setLeaveGuard: (fn) => { leaveGuard = fn; }, invalidatePalette: () => { paletteCache = null; } };
+  window.Admin = { chart: { smooth, niceMax, rupees, rupeesShort, dateText }, api, toast, toastError, friendly, busy, modal, confirmBox, pickMedia, pickFiles, uploadFile, icon, h, $, $$, fmtDate, ago, plural, plainText, debounce, views, setHeader, skeletonRows, emptyState, statusBadge, waLink, saveBar, state, route, setLeaveGuard: (fn) => { leaveGuard = fn; }, invalidatePalette: () => { paletteCache = null; } };
 
+  try { localStorage.setItem('medico_staff', '1'); } catch { /* private mode */ } // so the website does not count this device as a visitor
   (async () => {
     api('GET', 'me').then((r) => { state.me = r.data; }).catch(() => {}); // the screens do not wait for it: a request without a login goes to the sign-in page by itself
     const refreshCounts = () => api('GET', 'overview').then((r) => { setCounts(r.data); const cur = location.hash.replace('#', '').split('/')[0] || 'overview'; renderNav({ article: 'articles', product: 'products', order: 'orders' }[cur] || cur); }).catch(() => {});

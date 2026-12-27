@@ -5,6 +5,76 @@ const root = document.documentElement;
 const WHATSAPP = (document.querySelector('a[href*="wa.me/"]')?.href.match(/wa\.me\/(\d+)/) || [])[1] || '919419008453';
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/* ---------- Visit counts ----------
+   MedicoHit(what, which) adds one to a daily total, at most once per visit (Admin > Visitors). No cookie and no visitor id:
+   the list of what this tab has already sent stays in this tab. Devices that have opened the admin are not counted. */
+window.MedicoHit = (() => {
+  const KEY = 'medico_seen';
+  let skip = Boolean(navigator.webdriver);
+  try { skip = skip || localStorage.getItem('medico_staff') === '1'; } catch { /* storage is off */ }
+  let seen = [];
+  try { seen = JSON.parse(sessionStorage.getItem(KEY)) || []; } catch { /* start fresh */ }
+  let queue = [];
+  let timer = 0;
+  const flush = () => {
+    clearTimeout(timer);
+    while (queue.length) {
+      const body = JSON.stringify({ e: queue.splice(0, 40) });
+      if (!navigator.sendBeacon?.('/api/hit', new Blob([body], { type: 'application/json' }))) fetch('/api/hit', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body }).catch(() => {});
+    }
+  };
+  /** True the first time in this visit. */
+  const isNew = (k) => {
+    if (skip || seen.includes(k)) return false;
+    seen.push(k);
+    try { sessionStorage.setItem(KEY, JSON.stringify(seen)); } catch { /* then once per page */ }
+    return true;
+  };
+  const hit = (kind, ref) => {
+    if (!ref || !isNew(`${kind} ${ref}`)) return;
+    queue.push([kind, String(ref)]);
+    clearTimeout(timer);
+    timer = setTimeout(flush, 800);
+  };
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
+  // Where the visit came from: a mark in the address (utm_source, Google ads), then the page that linked here
+  const NAMES = [[/gemini|chatgpt|openai|perplexity|claude|copilot/, 'ai'], [/google/, 'google'], [/bing/, 'bing'], [/duckduckgo|yahoo|ecosia|yandex|brave/, 'other-search'],
+    [/instagram/, 'instagram'], [/facebook|^fb|messenger/, 'facebook'], [/whatsapp|^wa\.me/, 'whatsapp'], [/youtu/, 'youtube'], [/linkedin|lnkd/, 'linkedin'], [/^t\.co$|twitter|^x\.com$/, 'x']];
+  const cameFrom = () => {
+    const q = new URLSearchParams(location.search);
+    if (q.has('gclid')) return 'google-ads';
+    let from = (q.get('utm_source') || '').toLowerCase();
+    if (!from) { try { from = new URL(document.referrer).hostname; } catch { /* opened directly */ } }
+    if (!from || from === location.hostname) return 'direct';
+    return (NAMES.find(([re]) => re.test(from)) || [0, 'other'])[1];
+  };
+  const [first = 'home', name = ''] = location.pathname.split('/').filter(Boolean);
+  if (['home', 'shop', 'rental', 'about', 'blog', 'product', 'cart', 'checkout', 'order', 'terms', 'privacy'].includes(first)) {
+    if (!seen.some((k) => k.startsWith('visit '))) {
+      hit('visit', cameFrom());
+      hit('device', matchMedia('(pointer: coarse)').matches ? (Math.min(screen.width, screen.height) < 600 ? 'phone' : 'tablet') : 'computer');
+      isNew(`landed ${location.pathname}`); // never sent: only tells a second page from a reload
+    } else if (!seen.includes(`landed ${location.pathname}`)) hit('step', 'second');
+    hit('page', first);
+    let ref = '';
+    try { ref = decodeURIComponent(name); } catch { /* a broken address */ }
+    if (ref && first === 'product') { hit('product', ref); hit('step', 'product'); }
+    if (ref && first === 'rental') { hit('rent', ref); hit('step', 'product'); }
+    if (ref && first === 'blog') hit('post', ref);
+    if (first === 'checkout') hit('step', 'checkout');
+  }
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest?.('a[href]');
+    if (!a) return;
+    if (a.protocol === 'tel:') hit('tap', 'call');
+    else if (/(^|\.)(wa\.me|whatsapp\.com)$/.test(a.hostname)) hit('tap', 'whatsapp');
+  });
+  hit.source = () => (seen.find((k) => k.startsWith('visit ')) || 'visit direct').slice(6);
+  return hit;
+})();
+
 /* ---------- Header: soft shadow once scrolled (always visible) ---------- */
 const header = document.getElementById('site-header');
 if (header) {
@@ -231,6 +301,7 @@ document.addEventListener('click', (e) => {
   const product = btn.dataset.product;
   if (product && form) form.elements.message.value = mode === 'rental' ? `I would like to rent: ${product}` : `Interested in: ${product}`;
   dialog.showModal();
+  window.MedicoHit('form', 'open');
   // Start on the title so no control flashes a focus ring and phones do not pop the keyboard
   document.getElementById('enquiry-title').focus({ preventScroll: true });
 });
@@ -313,6 +384,7 @@ if (dialog && form) {
         const out = await res.json().catch(() => ({}));
         if ((res.status === 400 || res.status === 429) && out.message) { status.textContent = out.message; return; }
         saved = res.ok && out.success;
+        if (saved) window.MedicoHit('form', 'sent');
       } catch { /* network or server down: the email below still gets through */ }
 
       // 2. Email alert via Web3Forms. Skipped for bots caught by the honeypot.

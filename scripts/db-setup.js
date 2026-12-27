@@ -352,6 +352,15 @@ async function schema() {
   await q(`CREATE INDEX IF NOT EXISTS idx_medico_inquiries_created ON medico_inquiries(created_at DESC)`);
 
   // Failed admin sign-ins, for rate limiting across serverless instances
+  // Daily totals of what visitors do. No row says who: only the day, what happened, to which page or product, and how often
+  await q(`CREATE TABLE IF NOT EXISTS medico_visits (
+    day DATE NOT NULL,
+    kind VARCHAR(20) NOT NULL,
+    ref VARCHAR(200) NOT NULL,
+    n INT NOT NULL DEFAULT 1 CHECK (n > 0),
+    PRIMARY KEY (day, kind, ref)
+  )`);
+
   await q(`CREATE TABLE IF NOT EXISTS medico_login_attempts (
     id VARCHAR(40) PRIMARY KEY DEFAULT md5(random()::text || clock_timestamp()::text),
     ip_hash VARCHAR(64) NOT NULL,

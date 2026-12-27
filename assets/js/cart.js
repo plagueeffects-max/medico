@@ -205,6 +205,8 @@
       const next = Math.min(max, before + qty);
       if (line) line.qty = next; else items.push({ id, ...dates, qty: next });
       write(items);
+      window.MedicoHit?.(dates.from ? 'rentcart' : 'cart', id);
+      window.MedicoHit?.('step', 'cart');
       return { ok: true, qty: next, capped: before + qty > max };
     },
     setQty(key, qty) {
@@ -216,7 +218,14 @@
       const all = read();
       return { items: all.filter((l) => !l.from), rentals: all.filter((l) => l.from) };
     },
-    clear() { write([]); code.set(''); },
+    /** Called only once the order is placed. */
+    clear() {
+      for (const l of read()) window.MedicoHit?.(l.from ? 'rentbought' : 'bought', l.id);
+      window.MedicoHit?.('step', 'order');
+      window.MedicoHit?.('ordersrc', window.MedicoHit.source());
+      write([]);
+      code.set('');
+    },
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     quote: (pincode) => api('quote', { method: 'POST', body: { ...Cart.body(), ...(pincode ? { pincode } : {}), ...(code.get() ? { code: code.get() } : {}), ...(openOrder.get() ? { replaces: openOrder.get() } : {}) } }),
     MAX_QTY, h, icon, money, api, messageFor,

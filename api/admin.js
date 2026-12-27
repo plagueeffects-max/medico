@@ -22,6 +22,7 @@ const shop = require('./_lib/shop-admin');
 const { SOLD_OUT_SQL } = require('./_lib/shop');
 const offers = require('./_lib/offers');
 const { stats: statsOf } = require('./_lib/stats');
+const { insights: insightsOf } = require('./_lib/insights');
 const { searchCovers, saveCover } = require('./_lib/ai/images');
 
 const ok = (res, data, extra = {}) => send(res, 200, { ok: true, data, ...extra });
@@ -115,6 +116,7 @@ async function overview(req, res) {
 }
 
 const stats = async (req, res, q) => (req.method === 'GET' ? ok(res, await statsOf(q)) : methodNot(res));
+const insights = async (req, res, q) => (req.method === 'GET' ? ok(res, await insightsOf(q)) : methodNot(res));
 
 /* ---------------- posts ---------------- */
 function postFields(b) {
@@ -538,7 +540,7 @@ async function shopSettings(req, res, q, user) {
 }
 
 /* ---------------- router ---------------- */
-const ROUTES = { 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-offers': shopOffers, 'shop-settings': shopSettings, login, logout, me, overview, stats, posts, preview, writer, covers, products, inquiries, agreed, media, settings, copy };
+const ROUTES = { insights, 'shop-products': shopProducts, 'shop-stock': shopStock, 'shop-orders': shopOrders, 'shop-export': shopExport, 'shop-rentals': shopRentals, 'shop-offers': shopOffers, 'shop-settings': shopSettings, login, logout, me, overview, stats, posts, preview, writer, covers, products, inquiries, agreed, media, settings, copy };
 const PUBLIC = new Set(['login', 'logout']);
 
 /** Same-origin check for state-changing requests (SameSite=Lax plus this blocks CSRF). */

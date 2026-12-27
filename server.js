@@ -57,7 +57,7 @@ app.get('/media/:file', via(publicApi, { r: 'media' }));
 app.get('/og/:kind/:id.jpg', (req, res) => via(publicApi, { r: 'og', kind: req.params.kind, id: req.params.id })(req, res));
 
 // APIs
-for (const r of ['posts', 'products', 'inquiry', 'google-reviews']) app.all(`/api/${r}`, via(publicApi, { r }));
+for (const r of ['posts', 'products', 'inquiry', 'google-reviews', 'hit']) app.all(`/api/${r}`, via(publicApi, { r }));
 app.all('/api/admin/:route', (req, res) => via(adminApi, { r: req.params.route })(req, res));
 app.post('/api/shop/webhook', async (req, res) => {
   const chunks = [];

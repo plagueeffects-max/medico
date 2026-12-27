@@ -12,6 +12,7 @@ const SOURCES = {
     WHERE ((to_confirm AND status NOT IN ('cancelled','refunded')) OR (NOT to_confirm AND ${PAID})) AND EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)`,
   rentals: `SELECT created_at AS at, 1 AS v FROM medico_rental_requests`,
   enquiries: `SELECT created_at AS at, 1 AS v FROM medico_inquiries WHERE status <> 'partial'`,
+  visits: `SELECT (day + make_interval(hours => ref::int)) AT TIME ZONE 'Asia/Kolkata' AS at, n AS v FROM medico_visits WHERE kind = 'hour'`,
 };
 const DAY = 86400000;
 const iso = (d) => d.toISOString().slice(0, 10);
@@ -48,4 +49,4 @@ async function stats({ metric, period, date }) {
   return { metric, period, from, last: iso(new Date(Date.parse(`${to}T00:00:00Z`) - DAY)), current: now >= from && now < to, points, total: points.reduce((a, p) => a + p.n, 0), previous: prev.n, previousSame: prev.same, before: earlier.map((p) => p.n) };
 }
 
-module.exports = { stats, periodOf };
+module.exports = { stats, periodOf, SOURCES };

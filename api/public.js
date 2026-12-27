@@ -5,6 +5,7 @@
 //   GET  /sitemap.xml  /llms.txt  /robots.txt  /indexnow-key.txt
 const { query, withTimeout } = require('./_lib/db');
 const { getQuery, pathOf, readBody, send, ipHash } = require('./_lib/http');
+const { record } = require('./_lib/visits');
 const { postOut, productOut, getPublishedPostRows, getPostRow, getProductRows, getProductRow } = require('./_lib/content');
 const { sitemapXml, robotsTxt, llmsTxt } = require('./_lib/seo');
 const { str } = require('./_lib/text');
@@ -159,8 +160,15 @@ async function og(req, res, q) {
 
 const text = (type) => ({ 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400' });
 
+/** What a visitor did, for the totals in Admin > Visitors. Only counts are kept. */
+async function hit(req, res) {
+  if (req.method !== 'POST') return send(res, 405, { success: false, message: 'Method not allowed.' });
+  await record((await readBody(req)).e);
+  return send(res, 204, '', { 'Cache-Control': 'no-store' });
+}
+
 const ROUTES = {
-  posts, products, inquiry, media, og,
+  posts, products, inquiry, media, og, hit,
   'google-reviews': (req, res) => googleReviews(req, res),
   sitemap: async (req, res) => send(res, 200, await sitemapXml(), text('application/xml')),
   llms: async (req, res) => send(res, 200, await llmsTxt(), text('text/plain')),
@@ -176,7 +184,7 @@ module.exports = async (req, res) => {
   const fn = ROUTES[routeOf(req, q)];
   if (!fn) return send(res, 404, { success: false, message: 'Not found.' });
   // robots.txt and the sitemap stay open to everyone: they are written for machines. Pictures too: og() fetches them itself
-  if (!['media', 'robots', 'sitemap', 'llms', 'indexnow-key'].includes(routeOf(req, q)) && refuse(req, res, 'public', 120)) return undefined;
+  if (!['media', 'robots', 'sitemap', 'llms', 'indexnow-key'].includes(routeOf(req, q)) && refuse(req, res, routeOf(req, q) === 'hit' ? 'hit' : 'public', 120)) return undefined;
   try {
     return await fn(req, res, q);
   } catch (err) {

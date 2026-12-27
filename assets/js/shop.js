@@ -160,7 +160,10 @@
         </div>`;
       return;
     }
+    clearTimeout(apply.t);
     if (!list.length) {
+      // Once they stop typing: what they wanted and we do not list at all
+      if (state.search && !products.some((p) => [p.title, p.category, p.brand, p.description].some((f) => f && f.toLowerCase().includes(state.search)))) apply.t = setTimeout(() => window.MedicoHit?.('nofind', state.search), 1500);
       grid.innerHTML = `
         <div class="empty-state">
           ${icon('i-search')}
