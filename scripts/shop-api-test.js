@@ -83,7 +83,7 @@ const rejectsWith = async (p, code) => {
 
 let seq = 0;
 const nextIp = () => `ip-${++seq}`;
-const nextPhone = () => `9${String(800000000 + (++seq)).padStart(9, '0')}`;
+const nextPhone = () => `9${String(812340000 + (++seq)).padStart(9, '0')}`;
 const addr = { line1: '12 Test Road, Shergarhi', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190008' };
 
 async function addProduct(id, { price = 1499, stock = 5, sale = true, gst = 12, origin = 'India', rent } = {}) {

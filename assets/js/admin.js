@@ -9,6 +9,7 @@
     writer: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
     bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
     products: '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+    numbers: '<path d="M7 3h10v18H7z"/><path d="M11 18h2"/>',
     inquiries: '<path d="M4 4h16v12H7l-3 3z"/><path d="M8 9h8M8 12h5"/>',
     media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
     copy: '<path d="M4 7V5h16v2M9 19h6M12 5v14"/>',
@@ -227,7 +228,7 @@
   /* ---------------- Shell, routing ---------------- */
   const NAV = [
     ['overview', 'Overview'],
-    ['orders', 'Orders', 1], ['rentals', 'Rentals'], ['inquiries', 'Enquiries'],
+    ['orders', 'Orders', 1], ['rentals', 'Rentals'], ['inquiries', 'Enquiries'], ['numbers', 'Unverified numbers'],
     ['products', 'Products', 1], ['stock', 'Inventory'], ['shopproducts', 'Shop prices'], ['offers', 'Offers'],
     ['articles', 'Articles', 1], ['writer', 'AI writer'], ['media', 'Pictures'], ['copy', 'Site text'],
     ['shopsettings', 'Shop settings', 1], ['settings', 'Settings'],
@@ -606,23 +607,23 @@
 
   /* ---------------- Enquiries ---------------- */
   views.inquiries = async (el, [filter = 'new']) => {
-    setHeader('Enquiries');
+    setHeader(filter === 'partial' ? 'Unverified numbers' : 'Enquiries');
     const TABS = [['new', 'New'], ['handled', 'Handled'], ['archived', 'Archived'], ['all', 'All']];
     el.innerHTML = `
-      <p class="page-lead">Messages people sent from the form on your website. Call or WhatsApp them, then mark them as handled.</p>
-      <div class="tabs" role="tablist">${TABS.map(([f, l]) => `<button role="tab" aria-selected="${f === filter}" data-f="${f}">${l}</button>`).join('')}</div>
+      <p class="page-lead">${filter === 'partial' ? 'People who typed a complete mobile number in a form and left before sending it. Nobody has checked that the number is theirs. Call or message about what they were looking at; they have not agreed to receive offers.' : 'Messages people sent from the form on your website. Call or WhatsApp them, then mark them as handled.'}</p>
+      ${filter === 'partial' ? '' : `<div class="tabs" role="tablist">${TABS.map(([f, l]) => `<button role="tab" aria-selected="${f === filter}" data-f="${f}">${l}</button>`).join('')}</div>`}
       <div data-list></div>`;
     $$('[data-f]', el).forEach((b) => { b.onclick = () => { location.hash = `inquiries/${b.dataset.f}`; }; });
-    const STATUS = { new: ['New', 'badge-amber'], handled: ['Handled', 'badge-emerald'], archived: ['Archived', 'badge-ghost'] };
+    const STATUS = { new: ['New', 'badge-amber'], partial: ['Unverified', 'badge-ghost'], handled: ['Handled', 'badge-emerald'], archived: ['Archived', 'badge-ghost'] };
     const chip = (i) => `<span class="badge ${(STATUS[i.status] || [])[1] || ''}">${h((STATUS[i.status] || [i.status])[0])}</span>`;
     const first = (name) => String(name || '').trim().slice(0, 1).toUpperCase();
     const contact = (i, text) => `${i.phone ? `<a class="btn${text ? '' : ' btn-sm btn-icon'}" href="tel:${h(i.phone)}"${text ? '' : ' data-tip="Call"'} aria-label="Call ${h(i.name)}">${icon('phone')}${text ? 'Call' : ''}</a>` : ''}${waLink(i.phone, i.name) ? `<a class="btn${text ? '' : ' btn-sm btn-icon'}" href="${h(waLink(i.phone, i.name))}" target="_blank" rel="noopener"${text ? '' : ' data-tip="WhatsApp"'} aria-label="WhatsApp ${h(i.name)}">${icon('whatsapp')}${text ? 'WhatsApp' : ''}</a>` : ''}`;
     const COLS = [
       { key: 'name', label: 'From', title: true, cls: 'title-cell', sort: (i) => i.name, html: (i) => `<div class="dt-who"><span class="dt-face" aria-hidden="true">${h(first(i.name))}</span><div><button type="button" class="row-title" data-open>${h(i.name)}</button><small>${h(i.phone || i.email || '')}</small></div></div>` },
-      { key: 'message', label: 'Message', cls: 'dt-wide', html: (i) => `${i.interest ? `<strong>${h(i.interest)}</strong>` : ''}<span class="dt-clip">${h(i.message || (i.interest ? '' : 'No message'))}</span>${i.notes ? `<small>Your note: ${h(i.notes)}</small>` : ''}` },
+      { key: 'message', label: 'Message', cls: 'dt-wide', html: (i) => `${i.interest ? `<strong>${h(i.interest)}</strong>` : ''}<span class="dt-clip">${h(i.message || (i.interest ? '' : i.status === 'partial' ? `Stopped at ${i.page || 'the form'}` : 'No message'))}</span>${i.notes ? `<small>Your note: ${h(i.notes)}</small>` : ''}` },
       ...(filter === 'all' ? [{ key: 'status', label: 'Status', html: chip }] : []),
       { key: 'at', label: 'Received', cls: 'small', sort: (i) => Date.parse(i.created_at), first: 'desc', text: (i) => ago(i.created_at) },
-      { key: 'do', cls: 'actions', html: (i) => `${contact(i)}${i.status === 'new' ? '<button type="button" class="btn btn-sm" data-act="handled">Mark handled</button>' : '<button type="button" class="btn btn-sm" data-act="new">Move to new</button>'}<button type="button" class="btn btn-sm btn-icon btn-ghost" data-more data-tip="More" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${h(i.name)}">${icon('more')}</button>` },
+      { key: 'do', cls: 'actions', html: (i) => `${contact(i)}${['new', 'partial'].includes(i.status) ? '<button type="button" class="btn btn-sm" data-act="handled">Mark handled</button>' : '<button type="button" class="btn btn-sm" data-act="new">Move to new</button>'}<button type="button" class="btn btn-sm btn-icon btn-ghost" data-more data-tip="More" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${h(i.name)}">${icon('more')}</button>` },
     ];
     const recount = () => window.dispatchEvent(new Event('medico:counts'));
     const reload = () => table.load().catch(toastError);
@@ -658,21 +659,24 @@
           <div class="enquiry-contact">${i.phone ? `<a href="tel:${h(i.phone)}">${h(i.phone)}</a>` : ''}${i.email ? `<a href="mailto:${h(i.email)}">${h(i.email)}</a>` : ''}${i.page ? `<span class="muted">Sent from ${h(i.page)}</span>` : ''}</div>
           ${i.notes ? `<div class="enquiry-note"><strong>Your note:</strong> ${h(i.notes)}</div>` : ''}
           <div class="enquiry-actions">${contact(i, true)}${more(i).map((x) => `<button type="button" class="btn btn-ghost${x.danger ? ' btn-danger' : ''}" data-go="${x.act}">${icon(x.icon)}${h(x.label)}</button>`).join('')}</div></div>`,
-      foot: `<button class="btn" data-close>Close</button><button class="btn btn-primary" data-go="${i.status === 'new' ? 'handled' : 'new'}">${i.status === 'new' ? 'Mark as handled' : 'Move back to new'}</button>` });
+      foot: `<button class="btn" data-close>Close</button><button class="btn btn-primary" data-go="${['new', 'partial'].includes(i.status) ? 'handled' : 'new'}">${['new', 'partial'].includes(i.status) ? 'Mark as handled' : 'Move back to new'}</button>` });
       $$('[data-go]', m.el).forEach((b) => { b.onclick = () => { m.close(null); actions[b.dataset.go](i); }; });
     };
     const table = window.AdminTable.mount($('[data-list]', el), {
-      noun: ['enquiry', 'enquiries'], columns: COLS, name: (i) => i.name, actions, menu: more, open: openOne,
-      load: async () => (await api('GET', `inquiries${filter === 'all' ? '' : `?status=${filter}`}`)).data,
+      noun: filter === 'partial' ? ['number', 'numbers'] : ['enquiry', 'enquiries'], columns: COLS, name: (i) => i.name, actions, menu: more, open: openOne,
+      load: async () => (await api('GET', `inquiries${filter === 'all' ? '' : `?status=${filter}`}`)).data.map((i) => ({ ...i, name: i.name || 'No name given' })),
       search: { placeholder: 'Name or message', label: 'Search enquiries', text: (i) => [i.name, i.phone, i.email, i.message, i.organisation, i.interest].join(' ') },
       bulk: [...(filter === 'handled' ? [] : [{ act: 'handled', label: 'Mark handled' }]), ...(filter === 'archived' ? [] : [{ act: 'archived', label: 'Archive' }])],
       onBulk: (act, rows, btn) => setStatus(rows, act, btn),
       empty: ({ filtered }) => (filtered ? emptyState('search', 'No matches', 'Try a different name or number.')
         : filter === 'new' ? emptyState('checkCircle', 'No new enquiries', 'You have answered everyone. New messages from your website will appear here.', '<a class="btn" href="#inquiries/all">See all enquiries</a>')
+        : filter === 'partial' ? emptyState('inquiries', 'No unverified numbers', 'When someone types a full mobile number and leaves without sending, it shows up here.')
           : emptyState('inquiries', 'Nothing here yet', 'Enquiries you move here will show up in this list.', '<a class="btn" href="#inquiries/new">Back to new enquiries</a>')),
     });
     await table.load();
   };
+
+  views.numbers = (el) => views.inquiries(el, ['partial']);
 
   /* ---------------- Pictures ---------------- */
   views.media = async (el) => {

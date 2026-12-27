@@ -107,7 +107,7 @@ async function overview(req, res) {
       (SELECT count(*)::int FROM medico_site_copy) AS copy_overrides`);
   const lastRun = (await query(`SELECT r.*, p.slug, p.title FROM medico_blog_runs r LEFT JOIN medico_blog_posts p ON p.id = r.post_id ORDER BY r.created_at DESC LIMIT 1`))[0] || null;
   const review = await query(`SELECT id, title, status, created_at, ai_generated FROM medico_blog_posts WHERE status = 'draft' OR (ai_generated AND reviewed_at IS NULL) ORDER BY created_at DESC LIMIT 6`);
-  const inquiries = await query(`SELECT id, name, phone, interest, status, created_at FROM medico_inquiries ORDER BY created_at DESC LIMIT 5`);
+  const inquiries = await query(`SELECT id, name, phone, interest, status, created_at FROM medico_inquiries WHERE status <> 'partial' ORDER BY created_at DESC LIMIT 5`);
   return ok(res, { ...c, picture_bytes: Number(c.picture_bytes), lastRun, review, inquiries, ai: aiConfigured() });
 }
 
@@ -366,14 +366,14 @@ async function products(req, res, q, user) {
 /* ---------------- inquiries ---------------- */
 async function inquiries(req, res, q) {
   if (req.method === 'GET') {
-    const status = ['new', 'handled', 'archived'].includes(q.status) ? q.status : null;
+    const status = ['new', 'handled', 'archived', 'partial'].includes(q.status) ? q.status : null;
     return ok(res, await query(`SELECT id, name, phone, email, organisation, interest, message, page, status, notes, handled_at, created_at FROM medico_inquiries
-      ${status ? 'WHERE status = $1' : ''} ORDER BY created_at DESC LIMIT 500`, status ? [status] : []));
+      WHERE ${status ? 'status = $1' : "status <> 'partial'"} ORDER BY created_at DESC LIMIT 500`, status ? [status] : []));
   }
   if (req.method === 'DELETE') { await query('DELETE FROM medico_inquiries WHERE id = $1', [q.id]); return ok(res); }
   const b = await readBody(req);
-  const status = ['new', 'handled', 'archived'].includes(b.status) ? b.status : 'handled';
-  const [row] = await query(`UPDATE medico_inquiries SET status = $2::varchar, notes = COALESCE($3::text, notes), handled_at = CASE WHEN $2::varchar = 'new' THEN NULL ELSE COALESCE(handled_at, now()) END
+  const status = ['new', 'handled', 'archived', 'partial'].includes(b.status) ? b.status : 'handled';
+  const [row] = await query(`UPDATE medico_inquiries SET status = $2::varchar, notes = COALESCE($3::text, notes), handled_at = CASE WHEN $2::varchar IN ('new', 'partial') THEN NULL ELSE COALESCE(handled_at, now()) END
     WHERE id = $1 RETURNING id, status, notes, handled_at`, [str(b.id, 40), status, typeof b.notes === 'string' ? b.notes.slice(0, 2000) : null]);
   return row ? ok(res, row) : fail(res, 'Inquiry not found.', 404);
 }

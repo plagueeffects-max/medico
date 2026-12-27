@@ -142,8 +142,76 @@ const MODES = {
   contact: { eyebrow: 'Contact us', title: 'How can we help?', sub: 'Equipment, pricing, service or a repair. Send a note and the right person replies.' },
 };
 let mode = 'quote';
+let pane = 1;
+function showPane(n, focus = true) {
+  pane = n;
+  form.dataset.pane = n;
+  form.querySelectorAll('.enquiry-pane').forEach((p) => { p.hidden = p.dataset.pane !== String(n); });
+  document.getElementById('enquiry-back').hidden = n === 1;
+  document.querySelector('#enquiry-submit span').textContent = n === 1 ? 'Continue' : 'Send enquiry';
+  if (!focus) return;
+  dialog.scrollTop = 0;
+  document.getElementById(`enquiry-pane-${n}`).focus({ preventScroll: true }); // read out the new step; no keyboard jump on phones
+}
 
 const waLink = (lines) => `https://wa.me/${WHATSAPP}?text=${encodeURIComponent(lines.join('\n'))}`;
+/* ---------- Unfinished forms ----------
+   Once a complete, believable mobile number is typed it is saved as a "partial" enquiry (Admin > Unverified numbers).
+   Anything less never leaves the page.
+   One row per tab: the finished enquiry replaces it, a placed order removes it. The form tells the visitor. */
+window.MedicoDraft = (() => {
+  const KEY = 'medico_draft';
+  const watched = [];
+  let id = '';
+  try { id = sessionStorage.getItem(KEY) || ''; } catch { /* private mode */ }
+  let last = '';
+  let pending = Promise.resolve();
+  const post = (body) => fetch('/api/inquiry', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body });
+  const getId = () => {
+    if (!id) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
+      try { sessionStorage.setItem(KEY, id); } catch { /* private mode */ }
+    }
+    return id;
+  };
+  const forget = () => { id = ''; last = ''; try { sessionStorage.removeItem(KEY); } catch { /* private mode */ } };
+  function save(w, leaving) {
+    clearTimeout(w.timer);
+    if (w.off) return;
+    const R = window.MedicoForm;
+    const val = (n) => (w.form.elements[n] ? w.form.elements[n].value.trim() : '');
+    const email = R.isEmail(val('email')) ? val('email') : '';
+    if (!R.isMobile(val('phone')) || val('website')) return;
+    const body = JSON.stringify({ partial: true, draft: getId(), phone: `+91 ${val('phone')}`, email, name: val('name'), organisation: val('organisation'), interest: val('interest'), message: val('message'), page: w.page() });
+    if (body === last) return;
+    last = body;
+    // A page that is closing drops an ordinary request; a beacon is still delivered
+    if (leaving && navigator.sendBeacon && navigator.sendBeacon('/api/inquiry', new Blob([body], { type: 'application/json' }))) return;
+    pending = post(body).catch(() => { last = ''; });
+  }
+  const saveAll = () => watched.forEach((w) => save(w, true));
+  window.addEventListener('pagehide', saveAll);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveAll(); });
+  return {
+    id: getId,
+    forget,
+    watch(form, page) {
+      const w = { form, page, timer: 0, off: false };
+      watched.push(w);
+      form.addEventListener('input', () => { clearTimeout(w.timer); w.timer = setTimeout(() => save(w), 800); });
+      form.addEventListener('change', () => save(w));
+    },
+    /** The order is placed: nothing is unfinished any more. */
+    ordered() {
+      watched.forEach((w) => { w.off = true; clearTimeout(w.timer); });
+      if (!id) return;
+      const body = JSON.stringify({ partial: true, draft: id, done: true });
+      forget();
+      pending.then(() => post(body)).catch(() => {});
+    },
+  };
+})();
+
 const showStep = (name) => form.querySelectorAll('.enquiry-step').forEach((s) => { s.hidden = s.dataset.step !== name; });
 
 document.addEventListener('click', (e) => {
@@ -158,6 +226,7 @@ document.addEventListener('click', (e) => {
   document.getElementById('enquiry-title').textContent = copy.title;
   document.getElementById('enquiry-sub').textContent = copy.sub;
   showStep('form');
+  showPane(1, false);
   if (form && mode === 'service') form.elements.interest.value = 'Service / AMC / repair';
   const product = btn.dataset.product;
   if (product && form) form.elements.message.value = mode === 'rental' ? `I would like to rent: ${product}` : `Interested in: ${product}`;
@@ -180,6 +249,9 @@ if (dialog && form) {
     input.closest('.field').classList.remove('has-error');
     document.getElementById(`${input.id}-error`).textContent = '';
   };
+  const page = () => `${location.pathname}${mode !== 'quote' ? ` (${mode})` : ''}`;
+  window.MedicoDraft.watch(form, page);
+  document.getElementById('enquiry-back').addEventListener('click', () => showPane(1));
   ['name', 'phone', 'email'].forEach((n) => form.elements[n].addEventListener('input', () => clear(form.elements[n])));
 
   form.addEventListener('submit', async (e) => {
@@ -189,8 +261,10 @@ if (dialog && form) {
     const rules = window.MedicoForm;
     clear(name); clear(phone); clear(email);
     let first = null;
+    if (!rules.isPhone(phone.value)) { fail(phone, 'Please add a real 10-digit phone number.'); first = first || phone; }
     if (!rules.isName(name.value.trim())) { fail(name, 'Please add your name so we know who to call.'); first = first || name; }
-    if (!rules.isPhone(phone.value)) { fail(phone, 'Please add a 10-digit phone number.'); first = first || phone; }
+    if (first) { if (pane !== 1) showPane(1); first.focus(); return; }
+    if (pane === 1) { showPane(2); return; }
     if (email.value.trim() && !rules.isEmail(email.value.trim())) { fail(email, 'Use a full address, such as name@gmail.com.'); first = first || email; }
     if (first) { first.focus(); return; }
 
@@ -202,12 +276,15 @@ if (dialog && form) {
       interest: form.elements.interest.value,
       message: form.elements.message.value.trim(),
       website: form.elements.website.value,
-      page: `${location.pathname}${mode !== 'quote' ? ` (${mode})` : ''}`,
+      page: page(),
+      draft: window.MedicoDraft.id(),
     };
     const lines = [
       mode === 'callback' ? 'Hello Medico, please call me back.' : 'Hello Medico, I would like some help.',
-      `Name: ${data.name}`, `Phone: ${data.phone}`, `For: ${data.organisation}`, `Topic: ${data.interest}`,
+      `Name: ${data.name}`, `Phone: ${data.phone}`,
     ];
+    if (data.organisation) lines.push(`For: ${data.organisation}`);
+    if (data.interest) lines.push(`Topic: ${data.interest}`);
     if (data.message) lines.push(`Details: ${data.message}`);
     document.getElementById('enquiry-wa').href = waLink(lines);
 
@@ -228,6 +305,8 @@ if (dialog && form) {
       const emailed = data.website ? true : await sendEmailAlert(data);
       if (!saved && !emailed) throw new Error('not delivered');
       form.reset();
+      form.querySelectorAll('.is-ok').forEach((f) => f.classList.remove('is-ok'));
+      window.MedicoDraft.forget();
       showStep('done');
       form.querySelector('[data-step="done"] h3').focus();
     } catch {
@@ -586,13 +665,17 @@ window.MedicoForm = {
     const bare = d.length >= 14 ? d.replace(/^0091/, '') : d.length >= 12 ? d.replace(/^91/, '') : d.length === 11 ? d.replace(/^0/, '') : d;
     return d.length === 11 && bare === d ? d : bare.slice(0, 10); // 11 digits with no leading 0 is a mistake or half-typed 91: show it, do not guess
   },
-  isMobile: (v) => /^[6-9]\d{9}$/.test(window.MedicoForm.phone10(v)),
-  isPhone: (v) => /^[1-9]\d{9}$/.test(window.MedicoForm.phone10(v)), // landlines too: hospitals use them
+  isFake: (d) => /(\d)\1{6}/.test(d) || new Set(d).size < 3 || '01234567890123456789'.includes(d) || '98765432109876543210'.includes(d),
+  isMobile: (v) => /^[6-9]\d{9}$/.test(window.MedicoForm.phone10(v)) && !window.MedicoForm.isFake(window.MedicoForm.phone10(v)),
+  isPhone: (v) => /^[1-9]\d{9}$/.test(window.MedicoForm.phone10(v)) && !window.MedicoForm.isFake(window.MedicoForm.phone10(v)), // landlines too: hospitals use them
   isEmail: (v) => v.length <= 254 && /^[^\s@<>"(),;:]+@([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(v) && !/\.\.|^\.|\.@/.test(v),
   isName: (v) => v.length <= 100 && (v.match(/\p{L}/gu) || []).length >= 2 && !/[<>{}[\]\\|]|https?:|www\./i.test(v),
 };
 document.addEventListener('input', (e) => {
   if (!e.target.matches('.phone-field input')) return;
+  // Checkout takes mobiles only, so the tick must not promise more than its own check
+  const good = e.target.closest('#co-form') ? window.MedicoForm.isMobile : window.MedicoForm.isPhone;
+  e.target.closest('.field').classList.toggle('is-ok', good(e.target.value));
   const typed = e.target.value;
   if (/^\+9?1?\s*$/.test(typed)) return; // someone is typing +91 by hand: wait for the number
   const digits = window.MedicoForm.phone10(typed.replace(/^\+91/, ''));

@@ -33,14 +33,12 @@
   <link rel="manifest" href="/favicon/site.webmanifest">
   <link rel="preload" href="/assets/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/assets/fonts/inter-800.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/css/site.css?v=16">
-  <link rel="stylesheet" href="/assets/css/pickers.css?v=3">
+  <link rel="stylesheet" href="/assets/css/site.css?v=15">
   <script>document.documentElement.classList.add('js');</script>
   <script src="/assets/vendor/gsap.min.js" defer></script>
   <script src="/assets/vendor/ScrollTrigger.min.js" defer></script>
   <script src="/assets/vendor/SplitText.min.js" defer></script>
-  <script src="/assets/js/pickers.js?v=4" defer></script>
-  <script src="/assets/js/site.js?v=15" defer></script>
+  <script src="/assets/js/site.js?v=14" defer></script>
   <!-- /@head -->
   <link rel="stylesheet" href="/assets/css/pages.css">
 </head>
@@ -140,7 +138,7 @@
       </div>
     </div>
     <span class="scroll-progress" aria-hidden="true"></span>
-    <script src="/assets/js/cart.js?v=4" defer></script>
+    <script src="/assets/js/cart.js?v=3" defer></script>
   </header>
   <!-- /@header -->
 
@@ -154,7 +152,7 @@
           </ol>
         </nav>
         <h1 class="display-md" data-hero-title>Privacy Policy</h1>
-        <p data-hero>Last updated: 6 November 2026</p>
+        <p data-hero>Last updated: 27 December 2026</p>
       </div>
     </section>
 
@@ -178,13 +176,14 @@
           <p><span data-setting="business_name">Medico Scientific Service Centre</span> (&ldquo;Medico&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;) supplies, installs and services medical equipment from <span data-setting="address">2nd Floor, Iqbal Complex, Opposite Iqbal Park, Shergarhi, Srinagar, Jammu and Kashmir 190008</span>. We are responsible for the personal data described here.</p>
 
           <h2 id="data-we-collect">2. What we collect</h2>
-          <p>We only collect what you choose to send us. When you use the enquiry form we receive:</p>
+          <p>When you use the enquiry form we receive:</p>
           <ul>
             <li><strong>Your name and phone or WhatsApp number</strong>, so we can call you back.</li>
             <li><strong>Your email address</strong>, if you add it, for quotations and brochures.</li>
             <li><strong>Who you are enquiring for</strong> (hospital, nursing home, clinic, home care or other), <strong>the equipment topic</strong> and <strong>any details you type</strong>.</li>
             <li><strong>The page you sent it from</strong>, so we know which product you were looking at.</li>
           </ul>
+          <p><strong>Forms you do not finish.</strong> Once you type a full mobile number in the enquiry form or at checkout, we save it with your name and the enquiry details typed so far, even if you leave before sending. We use it only to call or message you about what you were looking for. We do not save an address or GSTIN this way. If you go on to send the form or place the order, the unfinished copy is replaced or removed. You can ask us to delete it at any time.</p>
           <p>To stop spam and abuse we also store a one-way scrambled (hashed) form of your IP address and your browser type with each enquiry. The hash cannot be turned back into your IP address.</p>
           <p>We do not use analytics, advertising or tracking cookies. If you save products on the catalogue page, that list stays in your own browser and is never sent to us.</p>
 
@@ -214,7 +213,7 @@
           <ul>
             <li>tell you what personal data we hold about you and how it is used;</li>
             <li>correct or update it;</li>
-            <li>delete it, or withdraw the consent you gave when you sent the enquiry;</li>
+            <li>delete it, or withdraw the consent you gave, including for a form you did not finish;</li>
             <li>name someone to exercise these rights on your behalf.</li>
           </ul>
           <p>Write to <a href="mailto:medicosgr@gmail.com"><span data-setting="email">medicosgr@gmail.com</span></a> or call <a href="tel:+919419008453"><span data-setting="phone">+91 94190 08453</span></a>. We aim to reply within 7 days. If you are not satisfied with our answer, you may complain to the Data Protection Board of India.</p>
@@ -295,7 +294,7 @@
 
   <!-- @dialog -->
   <dialog class="enquiry-dialog" id="enquiry-dialog" aria-labelledby="enquiry-title">
-    <form class="enquiry" id="enquiry-form" novalidate>
+    <form class="enquiry fine" id="enquiry-form" novalidate>
       <button type="button" class="icon-btn enquiry-close" data-close-enquiry aria-label="Close"><svg class="icon"><use href="/assets/icons.svg#i-x"/></svg></button>
       <aside class="enquiry-aside">
         <p class="eyebrow eyebrow-light" id="enquiry-eyebrow">Free consultation</p>
@@ -310,57 +309,61 @@
       </aside>
       <div class="enquiry-main">
       <div class="enquiry-step" data-step="form">
-        <div class="field-row">
-          <div class="field">
-            <label for="f-name">Your name</label>
-            <input id="f-name" name="name" type="text" autocomplete="name" maxlength="100" required aria-describedby="f-name-error">
-            <span class="field-error" id="f-name-error" role="alert"></span>
-          </div>
+        <ol class="enquiry-progress" aria-hidden="true"><li></li><li></li></ol>
+        <section class="enquiry-pane" data-pane="1" aria-labelledby="enquiry-pane-1">
+          <h4 id="enquiry-pane-1" tabindex="-1">How do we reach you?</h4>
           <div class="field">
             <label for="f-phone">Phone or WhatsApp</label>
-            <div class="phone-field"><span class="phone-prefix" aria-hidden="true">+91</span><input id="f-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="98765 43210" required aria-describedby="f-phone-error"></div>
+            <div class="phone-field"><span class="phone-prefix" aria-hidden="true">+91</span><input id="f-phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="98765 43210" required aria-describedby="f-phone-error f-phone-hint"></div>
             <span class="field-error" id="f-phone-error" role="alert"></span>
           </div>
-        </div>
-        <fieldset class="field chip-field">
-          <legend>Enquiring for</legend>
-          <div class="chips">
-            <label class="chip"><input type="radio" name="organisation" value="Hospital" checked><span>Hospital</span></label>
-            <label class="chip"><input type="radio" name="organisation" value="Nursing home"><span>Nursing home</span></label>
-            <label class="chip"><input type="radio" name="organisation" value="Clinic"><span>Clinic</span></label>
-            <label class="chip"><input type="radio" name="organisation" value="Home care"><span>Home care</span></label>
-            <label class="chip"><input type="radio" name="organisation" value="Other"><span>Other</span></label>
-          </div>
-        </fieldset>
-        <div class="field-row">
           <div class="field">
-            <label for="f-equipment">Topic</label>
-            <select id="f-equipment" name="interest">
-              <option>Not sure yet</option>
-              <option>Oxygen therapy</option>
-              <option>CPAP / BiPAP</option>
-              <option>Critical care</option>
-              <option>Anaesthesia</option>
-              <option>Diagnostics</option>
-              <option>Emergency &amp; resuscitation</option>
-              <option>Surgical</option>
-              <option>Service / AMC / repair</option>
-            </select>
+            <label for="f-name">Your name</label>
+            <input id="f-name" name="name" type="text" autocomplete="name" maxlength="80" required aria-describedby="f-name-error">
+            <span class="field-error" id="f-name-error" role="alert"></span>
+          </div>
+          <p class="field-hint" id="f-phone-hint">We save your details as you type, so we can call you back even if you do not finish. <a href="/privacy">Privacy</a></p>
+        </section>
+        <section class="enquiry-pane" data-pane="2" aria-labelledby="enquiry-pane-2" hidden>
+          <h4 id="enquiry-pane-2" tabindex="-1">What do you need?</h4>
+          <fieldset class="chip-field">
+            <legend>Topic</legend>
+            <div class="chips">
+              <label class="chip"><input type="radio" name="interest" value="Oxygen therapy"><span>Oxygen therapy</span></label>
+              <label class="chip"><input type="radio" name="interest" value="CPAP / BiPAP"><span>CPAP / BiPAP</span></label>
+              <label class="chip"><input type="radio" name="interest" value="Critical care"><span>Critical care</span></label>
+              <label class="chip"><input type="radio" name="interest" value="Anaesthesia"><span>Anaesthesia</span></label>
+              <label class="chip"><input type="radio" name="interest" value="Diagnostics"><span>Diagnostics</span></label>
+              <label class="chip"><input type="radio" name="interest" value="Emergency &amp; resuscitation"><span>Emergency &amp; resuscitation</span></label>
+              <label class="chip"><input type="radio" name="interest" value="Surgical"><span>Surgical</span></label>
+              <label class="chip"><input type="radio" name="interest" value="Service / AMC / repair"><span>Service / AMC / repair</span></label>
+              <label class="chip"><input type="radio" name="interest" value="Not sure yet"><span>Not sure yet</span></label>
+            </div>
+          </fieldset>
+          <fieldset class="chip-field">
+            <legend>Enquiring for</legend>
+            <div class="chips">
+              <label class="chip"><input type="radio" name="organisation" value="Hospital"><span>Hospital</span></label>
+              <label class="chip"><input type="radio" name="organisation" value="Nursing home"><span>Nursing home</span></label>
+              <label class="chip"><input type="radio" name="organisation" value="Clinic"><span>Clinic</span></label>
+              <label class="chip"><input type="radio" name="organisation" value="Home care"><span>Home care</span></label>
+              <label class="chip"><input type="radio" name="organisation" value="Other"><span>Other</span></label>
+            </div>
+          </fieldset>
+          <div class="field">
+            <label for="f-message">Details <span class="optional">(optional)</span></label>
+            <textarea id="f-message" name="message" rows="3" maxlength="2000" placeholder="e.g. 2 patient monitors for a 10-bed ICU in Baramulla"></textarea>
           </div>
           <div class="field">
             <label for="f-email">Email <span class="optional">(optional)</span></label>
-            <input id="f-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@hospital.in" aria-describedby="f-email-error">
+            <input id="f-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="200" placeholder="you@hospital.in" aria-describedby="f-email-error">
             <span class="field-error" id="f-email-error" role="alert"></span>
           </div>
-        </div>
-        <div class="field">
-          <label for="f-message">Details <span class="optional">(optional)</span></label>
-          <textarea id="f-message" name="message" rows="3" maxlength="2000" placeholder="e.g. 2 patient monitors for a 10-bed ICU in Baramulla"></textarea>
-        </div>
+        </section>
         <div class="hp-field" aria-hidden="true"><label for="f-website">Website</label><input id="f-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
         <div class="enquiry-actions">
-          <button type="submit" class="btn btn-accent btn-lg" id="enquiry-submit"><span>Send enquiry</span><svg class="icon"><use href="/assets/icons.svg#i-arrow"/></svg></button>
-          <p class="enquiry-note">We reply within working hours. No spam, ever. <a href="/privacy">Privacy</a></p>
+          <button type="button" class="btn btn-outline btn-lg enquiry-back" id="enquiry-back" aria-label="Back to your contact details" hidden><svg class="icon"><use href="/assets/icons.svg#i-arrow-left"/></svg></button>
+          <button type="submit" class="btn btn-accent btn-lg" id="enquiry-submit"><span>Continue</span><svg class="icon"><use href="/assets/icons.svg#i-arrow"/></svg></button>
         </div>
         <p class="form-status" id="enquiry-status" role="status"></p>
       </div>

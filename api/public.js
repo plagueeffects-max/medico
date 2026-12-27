@@ -8,7 +8,7 @@ const { getQuery, pathOf, readBody, send, ipHash } = require('./_lib/http');
 const { postOut, productOut, getPublishedPostRows, getPostRow, getProductRows, getProductRow } = require('./_lib/content');
 const { sitemapXml, robotsTxt, llmsTxt } = require('./_lib/seo');
 const { str } = require('./_lib/text');
-const { validName, validEmail } = require('./_lib/shop-validate');
+const { validName, validEmail, normalisePhone, isFakePhone } = require('./_lib/shop-validate');
 const { refuse } = require('./_lib/guard');
 const googleReviews = require('./_lib/google-reviews');
 
@@ -41,10 +41,41 @@ function validateInquiry(b) {
   if (!validName(name)) return { error: 'Please enter your name, using letters and up to 100 characters.' };
   // Mobile or landline: 10 digits after an optional +91 or 0
   const digits = phone.replace(/[^\d]/g, '').replace(/^(?:91|0)(?=\d{10}$)/, '');
-  if (!/^[+\d\s().-]+$/.test(phone) || !/^[1-9]\d{9}$/.test(digits)) return { error: 'Please enter a 10-digit Indian phone number.' };
+  if (!/^[+\d\s().-]+$/.test(phone) || !/^[1-9]\d{9}$/.test(digits) || isFakePhone(digits)) return { error: 'Please enter a 10-digit Indian phone number.' };
   if (email && !validEmail(email)) return { error: 'Please enter a full email address, such as name@gmail.com, or leave it empty.' };
   if (message.length > 2000) return { error: 'Please keep the message under 2000 characters.' };
   return { data: { name, phone: `+91${digits}`, email, organisation: str(b.organisation, 200), interest: str(b.interest, 200), message, page: str(b.page, 300) } };
+}
+
+/**
+ * A form someone started and left: kept with status 'partial', apart from real enquiries.
+ * The browser makes the id (128 random bits), so only that browser can add to its own row, and only while it is still partial.
+ */
+const draftId = (b) => (/^[a-f0-9]{32}$/.test(b.draft) ? b.draft : null);
+async function partial(req, res, b) {
+  const id = draftId(b);
+  if (!id) return send(res, 400, { success: false, message: 'Not saved.' });
+  if (b.done) { await query(`DELETE FROM medico_inquiries WHERE id = $1 AND status = 'partial'`, [id]); return send(res, 200, { success: true }); }
+  // Stricter than a sent enquiry: nothing is stored without a complete, believable mobile number
+  const phone = normalisePhone(b.phone);
+  if (!phone) return send(res, 400, { success: false, message: 'Not saved.' });
+  const email = str(b.email, 200);
+  const name = str(b.name, 80);
+  const d = { name: validName(name) ? name : '', phone, email: validEmail(email) ? email : '' };
+  const ip = ipHash(req);
+  const [{ n }] = await query(`SELECT count(*)::int AS n FROM medico_inquiries WHERE ip_hash = $1 AND status = 'partial' AND id <> $2 AND created_at > now() - interval '10 minutes'`, [ip, id]);
+  if (n >= 10) return send(res, 429, { success: false, message: 'Not saved.' });
+  // A field that was filled and is now empty keeps its last value
+  await query(
+    `INSERT INTO medico_inquiries AS i (id, name, phone, email, organisation, interest, message, page, ip_hash, user_agent, status)
+     VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),NULLIF($8,''),$9,$10,'partial')
+     ON CONFLICT (id) DO UPDATE SET name = COALESCE(NULLIF(EXCLUDED.name,''), i.name), phone = EXCLUDED.phone,
+       email = COALESCE(EXCLUDED.email, i.email), organisation = COALESCE(EXCLUDED.organisation, i.organisation), interest = COALESCE(EXCLUDED.interest, i.interest),
+       message = COALESCE(EXCLUDED.message, i.message), page = COALESCE(EXCLUDED.page, i.page)
+     WHERE i.status = 'partial'`,
+    [id, d.name, d.phone, d.email, str(b.organisation, 200), str(b.interest, 200), str(b.message, 2000), str(b.page, 300), ip, str(req.headers['user-agent'], 300)]
+  );
+  return send(res, 200, { success: true });
 }
 
 async function inquiry(req, res) {
@@ -52,15 +83,19 @@ async function inquiry(req, res) {
   const body = await readBody(req);
   // Honeypot: bots fill every field. Pretend it worked, store nothing.
   if (str(body.website)) return send(res, 200, { success: true });
+  if (body.partial) return partial(req, res, body);
   const { error, data } = validateInquiry(body);
   if (error) return send(res, 400, { success: false, message: error });
   const ip = ipHash(req);
-  const [{ n }] = await query(`SELECT count(*)::int AS n FROM medico_inquiries WHERE ip_hash = $1 AND created_at > now() - interval '10 minutes'`, [ip]);
+  const [{ n }] = await query(`SELECT count(*)::int AS n FROM medico_inquiries WHERE ip_hash = $1 AND status <> 'partial' AND created_at > now() - interval '10 minutes'`, [ip]);
   if (n >= 5) return send(res, 429, { success: false, message: 'Too many requests. Please call or WhatsApp us instead.' });
   await query(
-    `INSERT INTO medico_inquiries (name, phone, email, organisation, interest, message, page, ip_hash, user_agent)
-     VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,$9)`,
-    [data.name, data.phone, data.email, data.organisation, data.interest, data.message, data.page, ip, str(req.headers['user-agent'], 300)]
+    // Finishing a form turns its unfinished row into a new enquiry, whatever staff did with it meanwhile
+    `INSERT INTO medico_inquiries (id, name, phone, email, organisation, interest, message, page, ip_hash, user_agent)
+     VALUES (COALESCE($10::varchar, md5(random()::text || clock_timestamp()::text)),$1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),$8,$9)
+     ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, phone = EXCLUDED.phone, email = EXCLUDED.email, organisation = EXCLUDED.organisation, interest = EXCLUDED.interest,
+       message = EXCLUDED.message, page = EXCLUDED.page, status = 'new', handled_at = NULL, created_at = now()`,
+    [data.name, data.phone, data.email, data.organisation, data.interest, data.message, data.page, ip, str(req.headers['user-agent'], 300), draftId(body)]
   );
   return send(res, 200, { success: true });
 }

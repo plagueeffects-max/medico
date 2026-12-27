@@ -11,7 +11,7 @@ const SOURCES = {
   orders: `SELECT CASE WHEN to_confirm THEN created_at ELSE paid_at END AS at, 1 AS v FROM medico_orders o
     WHERE ((to_confirm AND status NOT IN ('cancelled','refunded')) OR (NOT to_confirm AND ${PAID})) AND EXISTS (SELECT 1 FROM medico_order_items i WHERE i.order_id = o.id)`,
   rentals: `SELECT created_at AS at, 1 AS v FROM medico_rental_requests`,
-  enquiries: `SELECT created_at AS at, 1 AS v FROM medico_inquiries`,
+  enquiries: `SELECT created_at AS at, 1 AS v FROM medico_inquiries WHERE status <> 'partial'`,
 };
 const DAY = 86400000;
 const iso = (d) => d.toISOString().slice(0, 10);

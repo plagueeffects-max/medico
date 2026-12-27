@@ -57,7 +57,7 @@
       const fail = (f, msg) => { setError(f, msg); bad.push(f); };
       FIELDS.forEach((f) => setError(f, ''));
       if (!rules.isName(val('name'))) fail('name', 'Enter your name.');
-      if (!rules.isMobile(val('phone'))) fail('phone', 'Enter a 10-digit mobile number.');
+      if (!rules.isMobile(val('phone'))) fail('phone', 'Enter a real 10-digit mobile number.');
       if (val('email') && !rules.isEmail(val('email'))) fail('email', 'Use a full address, such as name@gmail.com, or leave it empty.');
       if (val('line1').length < 5) fail('line1', 'Enter your delivery address.');
       if (val('city').length < 2) fail('city', 'Enter your city or town.');
@@ -214,7 +214,7 @@
       if (!res.ok) { setBusy(false); return orderError(res); }
 
       const d = res.data;
-      const done = () => { C.clear(); openOrder.set(null); location.assign(orderLink(d)); };
+      const done = () => { window.MedicoDraft?.ordered(); C.clear(); openOrder.set(null); location.assign(orderLink(d)); };
       if (body.mode === 'confirm') {
         // Tell the shop at once. A failed alert never fails the order: it is in the admin either way.
         if (!d.replay && window.medicoOrderAlert) window.medicoOrderAlert(d.orderId);
@@ -342,6 +342,7 @@
       if (res.ok || res.status === 0 || res.status >= 500) {
         // Paid, or the payment may well have gone through: the order page confirms it and never asks to pay again.
         const confirming = !res.ok || res.data.status === 'processing' || res.data.status === 'pending_payment';
+        window.MedicoDraft?.ordered();
         C.clear();
         openOrder.set(null);
         location.assign(orderLink(d, confirming ? '&c=1' : ''));
@@ -354,6 +355,7 @@
     }
 
     form.addEventListener('submit', onSubmit);
+    window.MedicoDraft?.watch(form, () => '/checkout');
     $('co-form').addEventListener('input', () => { statusEl.textContent = ''; });
     renderSummary();
     refreshQuote({ announce: true });

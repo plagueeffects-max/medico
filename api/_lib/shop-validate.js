@@ -10,11 +10,13 @@ const MAX_QTY_PER_ITEM = 10;
 const MAX_LINES = 20;
 
 /** Indian mobile to "+91XXXXXXXXXX", or null. */
+/** Ten digits nobody owns: 7 or more of one digit in a row, only one or two different digits, or a straight run (98765 43210). */
+const isFakePhone = (d) => /(\d)\1{6}/.test(d) || new Set(d).size < 3 || '01234567890123456789'.includes(d) || '98765432109876543210'.includes(d);
 function normalisePhone(v) {
   let d = String(v || '').replace(/[^\d]/g, '');
   if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
   else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
-  return /^[6-9]\d{9}$/.test(d) ? `+91${d}` : null;
+  return /^[6-9]\d{9}$/.test(d) && !isFakePhone(d) ? `+91${d}` : null;
 }
 
 const validPincode = (v) => /^[1-9]\d{5}$/.test(String(v || '').trim());
@@ -75,4 +77,4 @@ function readConsent(c) {
   return { data, marketing: Boolean(c && c.marketing === true) };
 }
 
-module.exports = { LIMITS, inJammuKashmir, validEmail, validName, MAX_QTY_PER_ITEM, MAX_LINES, normalisePhone, validPincode, validGstin, cleanItems, cleanRentals, validateBuyer, readConsent };
+module.exports = { LIMITS, inJammuKashmir, validEmail, validName, MAX_QTY_PER_ITEM, MAX_LINES, normalisePhone, isFakePhone, validPincode, validGstin, cleanItems, cleanRentals, validateBuyer, readConsent };

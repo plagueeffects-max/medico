@@ -85,7 +85,7 @@ async function paidOrder(productId, { name = 'Test Buyer', qty = 1, approve = tr
   const items = [{ id: productId, qty }];
   const q = await orders.quote({ items });
   const o = await orders.createOrder({
-    items, buyer: { name: 'Test Buyer', phone: `9${String(700000000 + (++seq)).padStart(9, '0')}`, email: '' },
+    items, buyer: { name: 'Test Buyer', phone: `9${String(712340000 + (++seq)).padStart(9, '0')}`, email: '' },
     address: { line1: '12 Test Road, Shergarhi', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190008' },
     expectedTotalPaise: q.totalPaise, idempotencyKey: `adm-key-${seq}-${crypto.randomBytes(4).toString('hex')}`, consent: true, buyerGstin: '01AALPI4731K1ZV',
   }, `ip-${seq}`);
@@ -100,7 +100,7 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
   const items = [{ id: productId, qty: 1 }];
   const q = await orders.quote({ items });
   const o = await orders.createOrder({
-    items, buyer: { name, phone: `9${String(600000000 + (++seq)).padStart(9, '0')}`, email: '' },
+    items, buyer: { name, phone: `9${String(612340000 + (++seq)).padStart(9, '0')}`, email: '' },
     address: { line1: '12 Test Road, Shergarhi', city: 'Srinagar', state: 'Jammu and Kashmir', pincode: '190008' },
     expectedTotalPaise: q.totalPaise, idempotencyKey: `adm-pend-${seq}-${crypto.randomBytes(4).toString('hex')}`, consent: true,
   }, `ipp-${seq}`);
@@ -530,7 +530,7 @@ const pendingOrder = async (productId, name = 'Pending Buyer') => {
     assert.ok(r.text.includes('"ok, ""quoted"""'));
     assert.ok(!/(^|,)[=+\-@\t]/m.test(r.text.split('\r\n').slice(1).join('\r\n').replace(/"[^"]*"/g, '""')), 'a data cell starts with a formula character');
     assert.ok(r.text.split('\r\n')[0].includes('Buyer GSTIN') && r.text.includes('01AALPI4731K1ZV'));
-    assert.ok(!r.text.includes('9700000') && !r.text.includes('Test Road'), 'no phone or address in the accountant file');
+    assert.ok(!r.text.includes('971234') && !r.text.includes('Test Road'), 'no phone or address in the accountant file');
     const items = await call('GET', 'shop-export', undefined, { qs: `?from=${today}&to=${today}&kind=items` });
     assert.ok(items.text.includes('GST amount') && items.text.includes('9018'));
     const empty = await call('GET', 'shop-export', undefined, { qs: '?from=2020-01-01&to=2020-01-31' });
